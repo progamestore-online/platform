@@ -10,6 +10,10 @@ Platform monorepo for [ProGameStore](https://progamestore.online) — the **paid
 | `packages/pgs-cli` | [`@progamestore/cli`](https://www.npmjs.com/package/@progamestore/cli) | CLI for scaffolding and publishing multiplayer games |
 | `packages/compliance` | [`@progamestore/compliance`](https://www.npmjs.com/package/@progamestore/compliance) | Compliance checks (Pro variant — rooms allowed, server-side AI allowed) |
 
+## Brand
+
+The ProGameStore brand guide is [`brand/BRAND.md`](brand/BRAND.md); the vendored kit export is in [`brand/assets/`](brand/assets/).
+
 ## Status
 
 This is a **green-field** platform repo. It's a vendored fork of `@freegamestore/platform` (2026-05-20) with:
