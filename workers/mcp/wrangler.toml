@@ -22,3 +22,13 @@ new_sqlite_classes = ["PgsMcpAgent"]
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["GameRegistry"]
+
+[[ratelimits]]
+name = "MCP_RATE_LIMIT"
+namespace_id = "27001"
+simple = { limit = 120, period = 60 }
+
+[[ratelimits]]
+name = "MCP_REGISTER_LIMIT"
+namespace_id = "27002"
+simple = { limit = 10, period = 60 }
