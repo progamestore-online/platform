@@ -35,13 +35,15 @@ interface SubmissionInput {
 
 const STORE = 'games_pro' as const;
 const META = {
-  label: 'ProGameStore',
+  label: 'Pro Game Store',
   domain: 'progamestore.online',
   org: 'progamestore-online',
 } as const;
 
 export const publishCommand = new Command('publish')
-  .description('Publish this game to ProGameStore. Provisions repo + hosting + DNS automatically.')
+  .description(
+    'Publish this game to Pro Game Store. Provisions repo + hosting + DNS automatically.',
+  )
   .option(
     '--skip-checks',
     'Skip compliance checks (not recommended — your submission may be rejected).',

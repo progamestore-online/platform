@@ -4,9 +4,9 @@ import { join } from 'node:path';
 import { Command } from 'commander';
 
 export const logoutCommand = new Command('logout')
-  .description('Clear the local fas session and GitHub access token.')
+  .description('Clear the local pgs session and GitHub access token.')
   .action(async () => {
-    const path = join(homedir(), '.fas', 'config.json');
+    const path = join(homedir(), '.pgs', 'config.json');
     await rm(path, { force: true });
-    process.stdout.write('Signed out. Run `fas login` to sign in again.\n');
+    process.stdout.write('Signed out. Run `pgs login` to sign in again.\n');
   });

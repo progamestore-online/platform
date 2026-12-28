@@ -14,7 +14,7 @@ export interface CheckResult {
 
 /**
  * Runs every local + remote health check, in parallel where it's safe to.
- * Returns the full result list. The CLI's `fas doctor` and the TUI's
+ * Returns the full result list. The CLI's `pgs doctor` and the TUI's
  * Doctor screen both render this same data.
  */
 export async function runDoctor(): Promise<CheckResult[]> {
@@ -75,13 +75,13 @@ async function checkSignedIn(): Promise<CheckResult> {
   try {
     const config = await readConfig();
     if (!config.session?.token) {
-      return { name: 'Signed in', status: 'warn', detail: 'Not signed in. Run `fas login`.' };
+      return { name: 'Signed in', status: 'warn', detail: 'Not signed in. Run `pgs login`.' };
     }
     if (!config.github?.login) {
       return {
         name: 'Signed in',
         status: 'warn',
-        detail: 'Session present but missing GitHub login — run `fas login` again.',
+        detail: 'Session present but missing GitHub login — run `pgs login` again.',
       };
     }
     return { name: 'Signed in', status: 'pass', detail: `@${config.github.login}` };

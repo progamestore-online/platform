@@ -1,5 +1,5 @@
 /**
- * GitHub commit history helper, used by `fas list` (and any future
+ * GitHub commit history helper, used by `pgs list` (and any future
  * command that needs "what changed recently" per app).
  *
  * Reads GH_TOKEN / GITHUB_TOKEN from env to lift the 60/hr anonymous
@@ -28,7 +28,7 @@ const EMPTY: AppHistory = { lastUpdated: null, commits: [] };
 export async function fetchAppHistory(slug: string): Promise<AppHistory> {
   if (!slug) return EMPTY;
   const headers: Record<string, string> = {
-    'User-Agent': 'fas-cli',
+    'User-Agent': 'pgs-cli',
     Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
   };

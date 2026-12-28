@@ -77,7 +77,7 @@ export async function runInit(opts: {
   await run('git', ['init', '-q', '-b', 'main'], target);
 
   // Stage and commit the template so the new repo has a real first commit.
-  // Without this, `git push` after fas publish fails with "src refspec
+  // Without this, `git push` after pgs publish fails with "src refspec
   // main does not match any" because main points at nothing.
   await run('git', ['add', '-A'], target);
   await run('git', ['commit', '-q', '-m', `Initial commit from ${template} template`], target);
@@ -112,8 +112,8 @@ export const initCommand = new Command('init')
     process.stdout.write(`  cd ${appId}\n`);
     process.stdout.write('  pnpm install   # one-time setup\n');
     process.stdout.write('  pnpm dev       # local dev server\n');
-    process.stdout.write('  fgs check      # compliance — run before publishing\n');
-    process.stdout.write('  fgs publish    # provisions repo + hosting + DNS\n\n');
+    process.stdout.write('  pgs check      # compliance — run before publishing\n');
+    process.stdout.write('  pgs publish    # provisions repo + hosting + DNS\n\n');
     process.stdout.write('Docs: https://progamestore.online/contribute.html\n');
   });
 

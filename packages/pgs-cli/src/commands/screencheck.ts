@@ -14,11 +14,11 @@ import { Command } from 'commander';
  * whether `scrollWidth/Height` exceeds `clientWidth/Height`. Returns
  * non-zero if the app actually scrolls at the size it claims to support.
  *
- * Why a separate command (not folded into `fas check`):
+ * Why a separate command (not folded into `pgs check`):
  * - Playwright + Chromium download is ~300 MB; making it a peer dep
  *   keeps the main CLI install light.
- * - A real browser run takes seconds, not the ms `fas check` aims for.
- * - Most creators run `fas check` constantly during dev; runtime
+ * - A real browser run takes seconds, not the ms `pgs check` aims for.
+ * - Most creators run `pgs check` constantly during dev; runtime
  *   checks are a pre-publish step.
  */
 
@@ -122,7 +122,7 @@ export const screencheckCommand = new Command('screencheck')
         process.stdout.write(
           '\n⚠  Playwright not installed.\n' +
             '   Run: pnpm add -D playwright && npx playwright install chromium\n' +
-            '   Then re-run: fas screencheck\n',
+            '   Then re-run: pgs screencheck\n',
         );
         process.exit(1);
       }

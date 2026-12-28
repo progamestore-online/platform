@@ -33,6 +33,7 @@
   },
   "scripts": {
     "build": "tsc",
+    "test": "node --test branding.test.mjs && pnpm --dir ../games-sdk exec vitest run --root ../pgs-cli src",
     "typecheck": "tsc --noEmit",
     "dev": "tsc --watch"
   },

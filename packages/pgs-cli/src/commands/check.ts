@@ -11,7 +11,7 @@ import { Command } from 'commander';
  *
  * Why: `pnpm build` runs the prebuild hook with cwd=`web/`, but the
  * compliance checks expect to find `LICENSE`, `web/index.html`, etc.
- * relative to the repo root. Walking up makes `fgs check` work from
+ * relative to the repo root. Walking up makes `pgs check` work from
  * either the root or a `web/` subdir without callers having to pass
  * `--dir ..`.
  */
@@ -56,8 +56,8 @@ export interface CheckSummary {
 }
 
 /**
- * Print compliance results in the standard format. Reused by `fas check`
- * and by `fas publish`'s pre-flight gate so output stays identical.
+ * Print compliance results in the standard format. Reused by `pgs check`
+ * and by `pgs publish`'s pre-flight gate so output stays identical.
  */
 export function renderCheckResults(results: CheckResult[]): CheckSummary {
   let failed = 0;
