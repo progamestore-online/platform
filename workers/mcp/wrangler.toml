@@ -15,7 +15,10 @@ binding = "OAUTH_KV"
 binding = "AUTH"
 service = "progamestore-auth"
 [durable_objects]
-bindings = [{ name = "MCP_OBJECT", class_name = "PgsMcpAgent" }]
+bindings = [{ name = "MCP_OBJECT", class_name = "PgsMcpAgent" }, { name = "GAME_REGISTRY", class_name = "GameRegistry" }]
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["PgsMcpAgent"]
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["GameRegistry"]

@@ -3,11 +3,17 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { McpAgent } from 'agents/mcp';
+import { z } from 'zod';
 import authHandler, { refuseRevokedGrant } from './auth-handler.js';
 import { withBoundedBody, withOriginPolicy, withRateLimits } from './guards.js';
 import { whoami } from './identity.js';
 import { MCP_ACCESS_TOKEN_TTL_SECONDS } from './oauth-config.js';
+import { gameInfo, listGames, templates } from './tools/catalog.js';
+import { listFiles, readFile, searchFiles } from './tools/game-files.js';
 import type { Env, McpProps } from './tools/registration.js';
+import { toolResult as result } from './tools/result.js';
+
+export { GameRegistry } from './game-registry.js';
 
 export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
   server = new McpServer({ name: 'Pro Game Store', version: '0.1.0' });
@@ -16,6 +22,52 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
     await this.ctx.storage.put('props', props);
   }
   async init(): Promise<void> {
+    const registry = this.env.GAME_REGISTRY.get(this.env.GAME_REGISTRY.idFromName('games'));
+    const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: true };
+    this.server.registerTool(
+      'list_templates',
+      { description: 'List available game templates.', inputSchema: {}, annotations },
+      async () => result(async () => templates),
+    );
+    this.server.registerTool(
+      'list_games',
+      { description: 'List registered games.', inputSchema: {}, annotations },
+      async () => result(() => listGames(registry)),
+    );
+    this.server.registerTool(
+      'game_info',
+      { description: 'Get a registered game.', inputSchema: { game_id: z.string() }, annotations },
+      async ({ game_id }) => result(() => gameInfo(registry, game_id)),
+    );
+    this.server.registerTool(
+      'list_files',
+      {
+        description: 'List files in a registered game repository.',
+        inputSchema: { game_id: z.string() },
+        annotations,
+      },
+      async ({ game_id }) => result(() => listFiles(registry, game_id, this.env.GITHUB_TOKEN)),
+    );
+    this.server.registerTool(
+      'read_file',
+      {
+        description: 'Read a game file as base64, up to 1 MiB.',
+        inputSchema: { game_id: z.string(), path: z.string() },
+        annotations,
+      },
+      async ({ game_id, path }) =>
+        result(() => readFile(registry, game_id, path, this.env.GITHUB_TOKEN)),
+    );
+    this.server.registerTool(
+      'search_files',
+      {
+        description: 'Search game repository file paths.',
+        inputSchema: { game_id: z.string(), query: z.string() },
+        annotations,
+      },
+      async ({ game_id, query }) =>
+        result(() => searchFiles(registry, game_id, query, this.env.GITHUB_TOKEN)),
+    );
     this.server.registerTool(
       'whoami',
       {

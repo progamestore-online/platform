@@ -5,6 +5,7 @@
   "type": "module",
   "description": "Adapted from freegamestore-online/platform workers/mcp at 7e9e556130495e19bad34c2917dd598b7e154fc2 (MIT)",
   "scripts": {
+    "build": "tsc --noEmit && node --test",
     "typecheck": "tsc --noEmit",
     "test": "node --test"
   },
