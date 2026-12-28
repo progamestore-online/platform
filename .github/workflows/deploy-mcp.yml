@@ -8,7 +8,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_ACCOUNT_ID: c1089bfcc43c1c6c2aa89e584e86f0bc
       MCP_GITHUB_TOKEN: ${{ secrets.MCP_GITHUB_TOKEN }}
       MCP_CREATOR_IDS: ${{ secrets.MCP_CREATOR_IDS }}
     steps:
@@ -22,7 +22,7 @@ jobs:
       - run: pnpm --filter @progamestore/mcp build
       - name: Check required secrets
         run: |
-          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID MCP_GITHUB_TOKEN; do
+          for name in CLOUDFLARE_API_TOKEN MCP_GITHUB_TOKEN; do
             if [ -z "${!name}" ]; then echo "::error::Missing secret: $name"; exit 1; fi
           done
       - name: Set Worker secrets

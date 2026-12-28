@@ -10,7 +10,7 @@ pattern = "mcp.progamestore.online/*"
 zone_name = "progamestore.online"
 [[kv_namespaces]]
 binding = "OAUTH_KV"
-# Owner supplies the namespace id before deployment.
+# Wrangler creates the namespace on first deployment.
 [[services]]
 binding = "AUTH"
 service = "progamestore-auth"
