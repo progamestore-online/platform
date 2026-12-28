@@ -25,6 +25,14 @@ test('fixture build is offline and production refuses its output', () => {
   assert.ok(fs.existsSync(path.join(output, 'PREVIEW-NOT-FOR-DEPLOYMENT.txt')));
   assert.ok(!fs.existsSync(path.join(output, 'data')));
   assert.ok(!fs.existsSync(path.join(output, 'audit-fixture')));
+  const htmlFiles = (dir) =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const target = path.join(dir, entry.name);
+      return entry.isDirectory() ? htmlFiles(target) : entry.name.endsWith('.html') ? [target] : [];
+    });
+  for (const file of htmlFiles(output)) {
+    assert.match(fs.readFileSync(file, 'utf8'), /<script src="\/theme\.js"/, file);
+  }
   const detail = fs.readFileSync(path.join(output, 'games', 'chess.html'), 'utf8');
   assert.match(detail, /^<!-- PREVIEW BUILD/);
   assert.doesNotMatch(detail, /"price"|\btrial\b/i);
