@@ -1,5 +1,8 @@
 ﻿import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { register } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
 register(
@@ -56,4 +59,42 @@ test('refuses missing template files and invalid scaffold parameters', () => {
     /Invalid game ID/,
   );
   assert.throws(() => renderCreationFiles(source, 'my-game', 'Name', 'other'), /Unknown template/);
+});
+
+// Step B proof, 2026-12-29: the three public templates at 3307143, 1a265a9,
+// and b599b98 respectively were rendered outside this repository; pnpm install
+// --no-frozen-lockfile, pnpm build, and pnpm test passed for each. Wrangler was
+// not invoked, as directed by issue #25's later decision comment.
+test('rendered template changes can be applied to a temporary tree', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pgs-render-'));
+  try {
+    for (const [template, binding] of [
+      ['template-realtime', 'RoomDO'],
+      ['template-turn-based', 'GameDO'],
+      ['template-3d-persistent', 'WorldDO'],
+    ]) {
+      const folder = join(root, template);
+      const ci = join(folder, '.github/workflows/ci.yml');
+      await mkdir(dirname(ci), { recursive: true });
+      await writeFile(ci, 'old workflow');
+      const files = renderCreationFiles(source, 'proof-game', 'Proof Game', template);
+      for (const [path, content] of Object.entries(files)) {
+        const target = join(folder, path);
+        if (content === null) await rm(target, { force: true });
+        else {
+          await mkdir(dirname(target), { recursive: true });
+          await writeFile(target, content);
+        }
+      }
+      const config = JSON.parse(await readFile(join(folder, 'wrangler.jsonc'), 'utf8'));
+      assert.equal(config.durable_objects.bindings[0].class_name, binding);
+      assert.equal(config.routes[0].pattern, 'proof-game.progamestore.online/*');
+      const deploy = await readFile(join(folder, '.github/workflows/deploy.yml'), 'utf8');
+      assert.match(deploy, /pnpm install --no-frozen-lockfile/);
+      assert.match(deploy, /timeout 120s/);
+      await assert.rejects(readFile(ci), { code: 'ENOENT' });
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
