@@ -14,6 +14,7 @@ import { gameInfo, listGames, templates } from './tools/catalog.js';
 import { createGame } from './tools/create-game.js';
 import { deleteFile, listFiles, readFile, searchFiles, writeFiles } from './tools/game-files.js';
 import type { Env, McpProps } from './tools/registration.js';
+import { deployStatus } from './tools/release.js';
 import { toolResult as result } from './tools/result.js';
 
 export { GameRegistry } from './game-registry.js';
@@ -41,6 +42,15 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
       'game_info',
       { description: 'Get a registered game.', inputSchema: { game_id: z.string() }, annotations },
       async ({ game_id }) => result(() => gameInfo(registry, game_id)),
+    );
+    this.server.registerTool(
+      'deploy_status',
+      {
+        description: 'Show the latest release and live build status.',
+        inputSchema: { game_id: z.string() },
+        annotations,
+      },
+      async ({ game_id }) => result(() => deployStatus(registry, game_id, this.env.GITHUB_TOKEN)),
     );
     this.server.registerTool(
       'list_files',

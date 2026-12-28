@@ -353,3 +353,125 @@ export async function hasCreationCommit(
   }
   throw new Error('Unable to inspect repository commits');
 }
+
+export interface ReleaseRun {
+  id: number;
+  head_sha: string;
+  status: string;
+  conclusion: string | null;
+  html_url: string;
+}
+
+export async function releaseSnapshot(repo: string, token?: string) {
+  validateRepo(repo);
+  const ref = (await github(token, `repos/${repo}/git/ref/heads/main`)) as {
+    object?: { sha?: unknown };
+  };
+  if (typeof ref?.object?.sha !== 'string' || !/^[a-f0-9]{40}$/i.test(ref.object.sha))
+    throw new Error('Invalid main commit');
+  const data = (await github(
+    token,
+    `repos/${repo}/actions/workflows/deploy.yml/runs?branch=main&per_page=1`,
+  )) as { workflow_runs?: unknown };
+  if (!Array.isArray(data?.workflow_runs)) throw new Error('Invalid workflow runs');
+  const run = data.workflow_runs[0] as ReleaseRun | undefined;
+  if (
+    run &&
+    (!Number.isSafeInteger(run.id) ||
+      run.id <= 0 ||
+      !/^[a-f0-9]{40}$/i.test(run.head_sha) ||
+      typeof run.status !== 'string' ||
+      (run.conclusion !== null && typeof run.conclusion !== 'string') ||
+      typeof run.html_url !== 'string')
+  )
+    throw new Error('Invalid workflow run');
+  return { mainSha: ref.object.sha, run: run ?? null };
+}
+
+export async function releaseFailure(repo: string, runId: number, token?: string) {
+  validateRepo(repo);
+  if (!Number.isSafeInteger(runId) || runId <= 0) throw new Error('Invalid run');
+  const data = (await github(token, `repos/${repo}/actions/runs/${runId}/jobs?per_page=100`)) as {
+    jobs?: unknown;
+  };
+  if (!Array.isArray(data?.jobs)) throw new Error('Invalid jobs');
+  for (const job of data.jobs) {
+    if (!Array.isArray(job?.steps)) throw new Error('Invalid job steps');
+    const step = job.steps.find((item: { conclusion?: string }) => item.conclusion === 'failure');
+    if (step) {
+      if (
+        typeof step.name !== 'string' ||
+        !Number.isSafeInteger(
+          job.check_run_url ? Number(String(job.check_run_url).split('/').pop()) : NaN,
+        )
+      )
+        throw new Error('Invalid job');
+      const checkId = Number(String(job.check_run_url).split('/').pop());
+      let logMessage: string | undefined;
+      if (Number.isSafeInteger(job.id) && job.id > 0 && token) {
+        try {
+          const response = await fetch(
+            `https://api.github.com/repos/${repo}/actions/jobs/${job.id}/logs`,
+            {
+              headers: {
+                Authorization: `Bearer ${token}`,
+                Accept: 'application/vnd.github+json',
+                'User-Agent': 'progamestore-mcp',
+              },
+              redirect: 'manual',
+            },
+          );
+          const location = response.headers.get('location');
+          if (response.status >= 300 && response.status < 400 && location) {
+            const url = new URL(location);
+            if (
+              url.protocol !== 'https:' ||
+              !(
+                url.hostname.endsWith('.actions.githubusercontent.com') ||
+                url.hostname.endsWith('.blob.core.windows.net')
+              )
+            )
+              throw new Error('Invalid log location');
+            const logs = await fetch(url, { redirect: 'error' });
+            if (logs.ok) {
+              const content = await logs.text();
+              logMessage = content
+                .slice(-100000)
+                .split('\n')
+                .reverse()
+                .find((line) => line.includes('##[error]'))
+                ?.split('##[error]')
+                .pop()
+                ?.trim();
+            }
+          }
+        } catch {
+          /* failure detail remains unavailable */
+        }
+      }
+      const annotations = await github(
+        token,
+        `repos/${repo}/check-runs/${checkId}/annotations?per_page=100`,
+      );
+      if (!Array.isArray(annotations)) throw new Error('Invalid annotations');
+      const annotationMessage = annotations
+        .map((item: { message?: unknown }) => item?.message)
+        .find((value: unknown) => typeof value === 'string');
+      const message = logMessage ?? annotationMessage;
+      // Only expose known-safe exit codes. Other messages can contain arbitrary secrets.
+      const safe =
+        typeof message === 'string'
+          ? /^Process completed with exit code (\d{1,3})\.?$/.exec(message.trim())
+          : null;
+      return {
+        step: step.name,
+        message: safe
+          ? `Process completed with exit code ${safe[1]}.`
+          : message
+            ? '[redacted]'
+            : 'No failure message available.',
+      };
+    }
+  }
+  return null;
+}
