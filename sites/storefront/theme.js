@@ -60,6 +60,9 @@
     const btn = document.createElement('button');
     btn.className = 'nav-toggle';
     btn.setAttribute('aria-label', 'Menu');
+    btn.setAttribute('aria-expanded', 'false');
+    nav.id = nav.id || 'site-navigation';
+    btn.setAttribute('aria-controls', nav.id);
     btn.innerHTML = '&#9776;';
     headerContainer.appendChild(btn);
 
@@ -76,14 +79,26 @@
     function openMenu() {
       nav.classList.add('open');
       overlay.classList.add('open');
+      btn.setAttribute('aria-expanded', 'true');
+      closeBtn.focus();
     }
     function closeMenu() {
       nav.classList.remove('open');
       overlay.classList.remove('open');
+      btn.setAttribute('aria-expanded', 'false');
     }
 
     btn.addEventListener('click', openMenu);
-    closeBtn.addEventListener('click', closeMenu);
+    closeBtn.addEventListener('click', () => {
+      closeMenu();
+      btn.focus();
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && nav.classList.contains('open')) {
+        closeMenu();
+        btn.focus();
+      }
+    });
     overlay.addEventListener('click', closeMenu);
     nav.querySelectorAll('a').forEach((a) => {
       a.addEventListener('click', closeMenu);
