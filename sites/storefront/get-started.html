@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Get Started — ProGameStore</title>
-  <meta name="description" content="Start building a premium multiplayer game on ProGameStore. Three commands to scaffold, build, and publish." />
+  <meta name="description" content="Start building a premium multiplayer game on ProGameStore. Scaffold and develop a multiplayer game." />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="Get Started — ProGameStore" />
-  <meta property="og:description" content="Start building a premium multiplayer game on ProGameStore in under a minute." />
+  <meta property="og:description" content="Start building a multiplayer game on ProGameStore." />
   <meta property="og:url" content="https://progamestore.online/get-started" />
   <meta property="og:image" content="https://progamestore.online/icon-512.png?v=2026-11-18" />
   <meta name="twitter:card" content="summary_large_image" />
@@ -35,8 +35,8 @@
 
   <main class="container">
     <div class="page-header">
-      <h1>Start building in 60 seconds</h1>
-      <p>Three commands. Multiplayer-ready template. Auto-deploy on push.</p>
+      <h1>Start building</h1>
+      <p>Scaffold a multiplayer game and develop it locally.</p>
     </div>
 
     <div class="page-content">
@@ -50,35 +50,23 @@ pnpm install
 pnpm dev</code></pre>
       <p>Open <code>http://localhost:5173</code>. You get a working game shell with topbar, auth, and the <code>useRooms()</code> hook ready to wire up.</p>
 
-      <h2>3. Publish to the store</h2>
-      <pre><code>pgs publish</code></pre>
-      <p>The CLI runs compliance checks (build, brand, viewport, multiplayer correctness), provisions your GitHub repo + Cloudflare Worker + DNS, and lists your game on the store.</p>
-
-      <h2>What you get out of the box</h2>
-      <ul>
-        <li><strong>GameShell + GameTopbar</strong> &mdash; brand-consistent UI shell, zero-scroll viewport lock</li>
-        <li><strong>useRooms()</strong> &mdash; real-time multiplayer via Durable Objects (WebSocket)</li>
-        <li><strong>useAuth()</strong> &mdash; platform-level authentication (sign in with GitHub)</li>
-        <li><strong>useLeaderboard()</strong> &mdash; persistent D1 leaderboard</li>
-        <li><strong>useGameSounds()</strong> &mdash; mute-aware sound effects</li>
-        <li><strong>Cloud sync</strong> &mdash; 10MB/user, cross-device save state</li>
-        <li><strong>Auto-deploy</strong> &mdash; push to main, game updates live</li>
-      </ul>
+      <h2>3. Check your game</h2>
+      <p>Run <code>npx -y @progamestore/cli@latest check</code> from the game directory. The publishing, provisioning and listing flow is not yet verified end to end. For questions, open a <a href="https://github.com/progamestore-online/platform/issues">platform issue</a>.</p>
 
       <h2>Templates</h2>
       <p>The CLI offers multiple starting points:</p>
       <ul>
         <li><strong>Turn-based</strong> &mdash; chess, checkers, card games. Server validates moves, clients render.</li>
-        <li><strong>Real-time</strong> &mdash; racing, fighting, co-op. 60fps state sync via WebSocket.</li>
+        <li><strong>Real-time</strong> &mdash; racing, fighting, co-op. Real-time state sync via WebSocket.</li>
         <li><strong>Persistent world</strong> &mdash; MMO-lite, sandbox. State lives on the server between sessions.</li>
       </ul>
 
       <h2>Use AI to build</h2>
-      <p>Your scaffolded project includes a <code>CLAUDE.md</code> that points to the <a href="/skills.md">platform skills guide</a>. Open any AI coding tool and describe your game:</p>
+      <p>Share the <a href="/skills.md">platform skills guide</a>. Open any AI coding tool and describe your game:</p>
       <pre><code># In Claude Code, Cursor, Codex, or any AI tool:
 "Build a real-time racing game where 4 players compete on a procedural track.
 Use the useRooms() hook for multiplayer. Canvas rendering."</code></pre>
-      <p>The AI agent reads the skills guide and builds with the right SDK, the right patterns, and the right deploy flow.</p>
+      <p>Review and test the generated code.</p>
 
       <h2>Next steps</h2>
       <ul>

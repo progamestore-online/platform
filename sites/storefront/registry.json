@@ -20,11 +20,10 @@
         "trialDays": 7
       },
       "features": [
-        "Server-authoritative multiplayer (Durable Objects)",
-        "Stockfish 16 engine + post-game analysis",
-        "1,000 curated Lichess puzzles",
-        "Voice control (\"knight to f3\")",
-        "Cross-device sync via your @progamestore account"
+        "Online multiplayer chess",
+        "Create a game and invite an opponent",
+        "Lobby with challenges and game history",
+        "Switch between active games"
       ],
       "version": "0.1.0",
       "firstPublished": "2026-05-20",
@@ -60,8 +59,7 @@
         "Server-authoritative multiplayer (Durable Objects)",
         "Full rules engine: mandatory captures, multi-jumps, king promotion",
         "Real-time WebSocket gameplay via useRooms()",
-        "Room-based matchmaking with shareable codes",
-        "Cross-device sync via your @progamestore account"
+        "Room-based matchmaking with shareable codes"
       ],
       "version": "0.1.0",
       "firstPublished": "2026-05-23",

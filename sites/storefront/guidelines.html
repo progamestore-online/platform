@@ -76,16 +76,16 @@
       <p>These are non-negotiable. Every game on ProGameStore must follow these principles:</p>
 
       <div class="rule-card">
-        <strong>Free means free</strong>
+        <strong>Multiplayer games</strong>
         <p>Games on ProGameStore are designed for multiplayer.</p>
       </div>
       <div class="rule-card">
         <strong>No tracking</strong>
-        <p>Zero analytics, zero cookies, zero data collection. All player data stays on-device in localStorage.</p>
+        <p>Avoid tracking and analytics. Multiplayer games exchange data with their servers.</p>
       </div>
       <div class="rule-card">
         <strong>Open source</strong>
-        <p>MIT license. Public repo on the <a href="https://github.com/progamestore-online">progamestore-online</a> GitHub org. Anyone can read the code, verify privacy claims, and contribute.</p>
+        <p>The platform is open source; individual game code may be private.</p>
       </div>
       <div class="rule-card">
         <strong>Real games, not demos</strong>
@@ -101,16 +101,13 @@
 
       <h3>Wordmark</h3>
       <p>The logo is a wordmark, not an icon. Written as one word with "Game" highlighted in the platform accent color:</p>
-      <ul>
-        <li><strong>Free<span style="color:var(--accent)">Game</span>Store</strong> — emerald accent (<code>#9333ea</code>)</li>
-        <li><strong>Pro<span style="color:var(--pro)">Game</span>Store</strong> — amber accent (<code>#d97706</code>)</li>
-      </ul>
+      <p><strong>Pro<span style="color:var(--accent)">Game</span>Store</strong> uses a violet accent (<code>#9333ea</code>).</p>
 
       <h3>Naming rules</h3>
       <ul>
         <li>Always one word, PascalCase: <code>ProGameStore</code></li>
-        <li>Never three words: <s>Free Game Store</s></li>
-        <li>Never all-caps: <s>FREEGAMESTORE</s></li>
+        <li>Never three words: <s>Pro Game Store</s></li>
+        <li>Never all-caps: <s>PROGAMESTORE</s></li>
       </ul>
 
       <h3>Game naming</h3>
@@ -126,7 +123,7 @@
       <h2 id="colors">Colors</h2>
 
       <h3>Shared neutral palette (all games)</h3>
-      <p>Every game uses the same neutral palette for UI chrome. The accent color is emerald green across the platform.</p>
+      <p>Every game uses the same neutral palette for UI chrome. The accent color is violet.</p>
 
       <table class="spec-table">
         <tr><th>Token</th><th>Light</th><th>Dark</th><th>Usage</th></tr>
@@ -135,7 +132,7 @@
         <tr><td><code>--ink</code></td><td><span class="color-swatch" style="background:#1a1a1a"></span>#1a1a1a</td><td><span class="color-swatch" style="background:#f0f0f0"></span>#f0f0f0</td><td>Primary text</td></tr>
         <tr><td><code>--muted</code></td><td><span class="color-swatch" style="background:#6b6b6b"></span>#6b6b6b</td><td><span class="color-swatch" style="background:#999999"></span>#999999</td><td>Secondary text</td></tr>
         <tr><td><code>--line</code></td><td><span class="color-swatch" style="background:#e5e5e5"></span>#e5e5e5</td><td><span class="color-swatch" style="background:#2a2a2a"></span>#2a2a2a</td><td>Borders</td></tr>
-        <tr><td><code>--accent</code></td><td><span class="color-swatch" style="background:#9333ea"></span>#9333ea</td><td><span class="color-swatch" style="background:#c084fc"></span>#c084fc</td><td>Primary accent (emerald)</td></tr>
+        <tr><td><code>--accent</code></td><td><span class="color-swatch" style="background:#9333ea"></span>#9333ea</td><td><span class="color-swatch" style="background:#c084fc"></span>#c084fc</td><td>Primary accent (violet)</td></tr>
         <tr><td><code>--accent-soft</code></td><td><span class="color-swatch" style="background:#faf5ff"></span>#faf5ff</td><td><span class="color-swatch" style="background:#1a2e26"></span>#1a2e26</td><td>Accent background</td></tr>
         <tr><td><code>--pro</code></td><td><span class="color-swatch" style="background:#d97706"></span>#d97706</td><td><span class="color-swatch" style="background:#fbbf24"></span>#fbbf24</td><td>Pro accent (amber)</td></tr>
       </table>
@@ -170,43 +167,16 @@
         <tr><td>Node</td><td>--</td><td>&ge;20.19</td></tr>
       </table>
 
-      <!-- Game Engines -->
-      <h2 id="game-engines">Game Engines</h2>
-      <p>Games use specialized engines depending on the game type. All integrate with the React + Vite stack.</p>
-
-      <table class="spec-table">
-        <tr><th>Engine</th><th>Use case</th><th>Template</th></tr>
-        <tr><td><strong>Three.js / R3F</strong></td><td>3D games — racing, bowling, 3D puzzles</td><td><code>template-game-3d</code></td></tr>
-        <tr><td><strong>Babylon.js</strong></td><td>Advanced 3D with physics</td><td><code>template-game-babylon</code></td></tr>
-        <tr><td><strong>Phaser</strong></td><td>2D arcade games with physics</td><td><code>template-game-phaser</code></td></tr>
-        <tr><td><strong>PixiJS</strong></td><td>Sprite-heavy 2D rendering</td><td><code>template-game-pixi</code></td></tr>
-        <tr><td><strong>Kaplay</strong></td><td>Simple, fun 2D games</td><td><code>template-game-kaplay</code></td></tr>
-        <tr><td><strong>HTML5 Canvas</strong></td><td>Direct canvas drawing for classic 2D games</td><td><code>template-game-canvas</code></td></tr>
-      </table>
-
-      <h3>2D games</h3>
-      <p>For 2D games, use HTML5 Canvas directly or a framework like Phaser, PixiJS, or Kaplay. The canvas template gives you a bare <code>&lt;canvas&gt;</code> element with a game loop. Phaser and PixiJS templates include their respective engines pre-configured.</p>
-
-      <h3>3D games</h3>
-      <p>For 3D games, use Three.js (via React Three Fiber) or Babylon.js. The 3D template includes Three.js with R3F, a basic scene, camera controls, and lighting. Babylon.js template includes the engine with a physics-ready scene.</p>
-
       <!-- Templates -->
+      <h2 id="game-engines">Game Engines</h2>
+      <p>Choose a rendering approach suited to your game.</p>
       <h2 id="templates">Templates</h2>
-      <p>Four core templates cover most game types:</p>
-
-      <table class="spec-table">
-        <tr><th>Template</th><th>Repo</th><th>Best for</th></tr>
-        <tr><td>Canvas</td><td><code>template-game-canvas</code></td><td>Platformers, shooters, Snake, Pac-Man, Frogger</td></tr>
-        <tr><td>Grid</td><td><code>template-game-grid</code></td><td>Minesweeper, Sudoku, 2048, Match-3, Word Search</td></tr>
-        <tr><td>Cards</td><td><code>template-game-cards</code></td><td>Solitaire, Memory, card-based games</td></tr>
-        <tr><td>3D</td><td><code>template-game-3d</code></td><td>Racing, Bowling, 3D puzzles</td></tr>
-      </table>
-
-      <p>Clone the one that matches your game:</p>
-      <div class="code-block"><code>git clone https://github.com/progamestore-online/template-game-canvas my-game
-git clone https://github.com/progamestore-online/template-game-grid my-game
-git clone https://github.com/progamestore-online/template-game-cards my-game
-git clone https://github.com/progamestore-online/template-game-3d my-game</code></div>
+      <p>Start with a public template:</p>
+      <ul>
+        <li><a href="https://github.com/progamestore-online/template-turn-based">Turn-based</a></li>
+        <li><a href="https://github.com/progamestore-online/template-realtime">Real-time</a></li>
+        <li><a href="https://github.com/progamestore-online/template-3d-persistent">3D persistent</a></li>
+      </ul>
 
       <!-- Project Structure -->
       <h2 id="project-structure">Project Structure</h2>
@@ -233,23 +203,7 @@ git clone https://github.com/progamestore-online/template-game-3d my-game</code>
       <!-- Publishing -->
       <h2 id="publishing">Publishing Process</h2>
 
-      <h3>How games get deployed</h3>
-      <ol>
-        <li><strong>Push to <code>main</code></strong> — creator pushes code to the GitHub repo</li>
-        <li><strong>Cloudflare Pages builds</strong> — automatic build triggered on push (runs <code>pnpm install && pnpm build</code>)</li>
-        <li><strong>Deploy to edge</strong> — built assets deployed to Cloudflare's global CDN</li>
-        <li><strong>Live on subdomain</strong> — available at <code>gamename.progamestore.online</code></li>
-      </ol>
-      <p>No CI/CD configuration needed. No tokens to manage. Cloudflare Pages is connected directly to GitHub — push and it deploys.</p>
-
-      <h3>How a new game gets listed</h3>
-      <ol>
-        <li><strong>Apply</strong> — Open an issue on <a href="https://github.com/progamestore-online/submissions">submissions</a> with your game idea and GitHub username</li>
-        <li><strong>Review</strong> — Reviewed within 48 hours</li>
-        <li><strong>Provision</strong> — Repo created in org, CF Pages project set up, subdomain assigned</li>
-        <li><strong>Build</strong> — Develop the game following these guidelines</li>
-        <li><strong>Listed</strong> — Game card added to the ProGameStore landing page</li>
-      </ol>
+      <p>Use the CLI to scaffold and check your game locally. The provisioning and listing flow is not yet verified end to end. For publishing questions, open a <a href="https://github.com/progamestore-online/platform/issues">platform issue</a>.</p>
 
       <!-- Checklist -->
       <h2 id="checklist">Compliance Checklist</h2>
@@ -267,7 +221,7 @@ git clone https://github.com/progamestore-online/template-game-3d my-game</code>
       <h3>Design</h3>
       <ul>
         <li>Uses shared CSS custom properties for UI chrome</li>
-        <li>Emerald accent color via <code>var(--accent)</code></li>
+        <li>Violet accent color via <code>var(--accent)</code></li>
         <li>Supports dark mode via system preference</li>
         <li>Responsive layout — works across screen sizes</li>
       </ul>
@@ -285,7 +239,6 @@ git clone https://github.com/progamestore-online/template-game-3d my-game</code>
         <li>Zero network requests for tracking/analytics</li>
         <li>No cookies</li>
         <li>No external scripts (CDN fonts are OK)</li>
-        <li>All player data in localStorage only</li>
       </ul>
 
       <h3>Performance</h3>
@@ -300,7 +253,6 @@ git clone https://github.com/progamestore-online/template-game-3d my-game</code>
         <li>TypeScript with strict mode</li>
         <li>No <code>any</code> types</li>
         <li>Clean build with zero warnings</li>
-        <li>MIT license in repo</li>
       </ul>
 
       <div class="cta-box">
@@ -326,7 +278,7 @@ git clone https://github.com/progamestore-online/template-game-3d my-game</code>
         <a href="/privacy.html">Privacy</a>
         <a href="/terms.html">Terms</a>
         <a href="https://github.com/progamestore-online">GitHub</a>
-        <a href="https://github.com/progamestore-online/storefront/discussions">Support</a>
+        <a href="https://github.com/progamestore-online/platform/issues">Support</a>
       </div>
     </div>
   </footer>

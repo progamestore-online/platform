@@ -36,7 +36,7 @@
   <main class="container">
     <div class="page-header">
       <h1>Build a multiplayer game with AI.</h1>
-      <p>ProGameStore is AI-first. Drop our <a href="/skills.md">skills.md</a> into your AI tool of choice, and the agent already knows the SDK, the multiplayer patterns, the compliance rules, and the deploy flow before it writes a line of code.</p>
+      <p>ProGameStore is AI-first. Drop our <a href="/skills.md">skills.md</a> into your AI tool of choice, and the agent already knows the SDK, the multiplayer patterns, the compliance rules, before it writes a line of code.</p>
     </div>
 
     <div class="page-content">
@@ -45,13 +45,13 @@
       <ol>
         <li><strong>Scaffold:</strong> <code>npx -y @progamestore/cli@latest init my-game</code></li>
         <li><strong>Open your AI tool</strong> in the project directory</li>
-        <li><strong>Describe your game.</strong> The AI reads <code>CLAUDE.md</code> which points to the platform guide.</li>
+        <li><strong>Describe your game.</strong> Share the platform guide with the AI.</li>
         <li><strong>Build + iterate.</strong> The AI uses <code>@progamestore/games</code> for the shell and <code>useRooms()</code> for multiplayer.</li>
-        <li><strong>Publish:</strong> <code>pgs publish</code></li>
+        <li><strong>Check:</strong> run <code>npx -y @progamestore/cli@latest check</code>. Publishing and provisioning are not yet verified end to end.</li>
       </ol>
 
       <h2>Claude Code</h2>
-      <p>Anthropic's terminal CLI. The scaffolded project includes <code>CLAUDE.md</code> that Claude reads automatically.</p>
+      <p>Anthropic's terminal CLI. Share the platform guide with the agent.</p>
       <pre><code># Scaffold and open
 npx -y @progamestore/cli@latest init my-racing-game
 cd my-racing-game
@@ -69,7 +69,7 @@ cd my-card-game
 cursor .
 
 # In Cursor chat, add context:
-# @file CLAUDE.md
+# https://progamestore.online/skills.md
 # Then describe your game.</code></pre>
 
       <h2>Codex CLI</h2>
@@ -78,7 +78,7 @@ cursor .
 cd my-puzzle-game
 codex
 
-# Codex reads CLAUDE.md from the project root.</code></pre>
+# Share https://progamestore.online/skills.md with Codex.</code></pre>
 
       <h2>Any other AI tool</h2>
       <p>For tools that don't auto-read project files, paste the skills guide URL:</p>
@@ -91,7 +91,7 @@ Then build a turn-based strategy game with 2-player multiplayer.</code></pre>
         <li>Hooks: useRooms(), useAuth(), useLeaderboard(), useGameSounds()</li>
         <li>Multiplayer patterns: turn-based, real-time, persistent world</li>
         <li>Compliance rules: brand fonts, viewport lock, no tracking</li>
-        <li>Deploy flow: <code>pgs publish</code> provisions everything</li>
+        <li>Publishing and provisioning are not yet verified end to end</li>
       </ul>
 
       <h2>Example prompts</h2>
