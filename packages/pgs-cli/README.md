@@ -1,83 +1,73 @@
 # @progamestore/cli
 
-The `gas` CLI for [ProGameStore](https://progamestore.online) creators. Same surface as [`fas`](https://www.npmjs.com/package/@freeappstore/cli) but games-first: every command targets the games store with no extra flags.
-
-Identity is shared with `fas` — `gas login` uses the same `~/.fas/config.json`. If you already have `fas` installed and signed in, `gas` works immediately.
+`pgs` is the Pro Game Store CLI for signing in, scaffolding, checking and publishing games.
 
 ## Install
 
-```bash
-npm i -g @progamestore/cli
+```sh
+npm install -g @progamestore/cli
 ```
 
-Requires Node 22+.
+Requires Node.js 22 or later.
 
 ## Quick start
 
-```bash
-gas login              # GitHub device-flow auth (shared with fas)
-gas init asteroids     # scaffold from template-game-canvas
-cd asteroids
-pnpm install && pnpm dev
-gas check              # compliance checks
-gas publish            # provisions repo + hosting + DNS at <id>.progamestore.online
-git push upstream main # auto-deploys via CI
+```sh
+pgs login
+pgs init my-game
+cd my-game
+pnpm install
+pnpm dev
+pgs check
+pgs publish
 ```
 
-Live in 30 seconds at `https://asteroids.progamestore.online`.
+`pgs init` clones a template, substitutes the game ID, and initializes a Git repository with an initial commit. The default template is `turn-based`; use `-t` or `--template` to select `realtime` or `3d-persistent` instead.
 
 ## Commands
 
-| Command | What it does |
-|---|---|
-| `gas login` | Sign in with GitHub via the device-authorization flow. Token cached at `~/.fas/config.json` (`0600`). |
-| `gas logout` | Clear the cached session. |
-| `gas whoami` | Print the currently signed-in GitHub login. |
-| `gas doctor` | Health check — Node, git, pnpm, config, signed-in state, API reachability. |
-| `gas init <game-id> [--template canvas\|grid\|3d]` | Scaffold a new game. Default is `canvas` (2D arcade). `grid` for puzzles (Sudoku, Minesweeper). `3d` for Three.js / Babylon. |
-| `gas check [--dir <path>]` | Run compliance checks. Exits non-zero on hard failures. |
-| `gas publish` | Provisions repo + Cloudflare Pages project + DNS + storefront entry under the games store. Auto-runs `gas check` first. |
-| `gas list` (alias `gas ls`) | List all apps and games you've published (across both stores — fas and gas share the same backend). |
-| `gas logs <id>` | Tail the live deployment logs for a game's Cloudflare Pages project. |
+All commands accept `-h, --help`; `pgs --version` prints the installed version.
 
-## `gas publish` flags
+| Command | Description |
+| --- | --- |
+| `pgs login` | Sign in with GitHub using device authorization. Credentials and the session are stored in `~/.pgs/config.json`. |
+| `pgs logout` | Remove the local session and GitHub access token. |
+| `pgs whoami` | Show the signed-in GitHub user. |
+| `pgs init <game-id> [-t, --template <name>]` | Scaffold a game. Templates: `turn-based` (default), `realtime`, `3d-persistent`. |
+| `pgs publish` | Run compliance checks and submit the game for provisioning of a repository, hosting and DNS. |
+| `pgs logs <app-id> [--cf-project <name>]` | Tail Cloudflare Pages deployment logs using Wrangler; optionally override the project name. |
+| `pgs doctor` | Run local health checks for sign-in, API reachability and tools. |
+| `pgs check [--dir <path>] [--skip-vcqa]` | Run compliance and VibeCode QA checks. The directory defaults to the current directory; `--skip-vcqa` runs only compliance checks. |
+| `pgs screencheck` | Check the manifest-declared viewport in portrait and landscape using a browser. |
+| `pgs list` (alias `pgs ls`) | List published entries; `--json` outputs JSON and `-v, --verbose` shows recent commits. |
 
-Same as `fas publish` minus `--store` (always `games`):
+`pgs list` calls an endpoint that the live service does not yet answer ([#8](https://github.com/progamestore-online/platform/issues/8)).
 
-| Flag | Purpose |
-|---|---|
-| `--name <id>` | Game id (lowercase, used as subdomain). |
-| `--category <name>` | Storefront category. Case-insensitive. |
-| `--type standalone\|connected` | Standalone (localStorage only) or Connected. |
-| `--oneliner <text>` | One-line description shown on the storefront. |
+## Publish options
+
+`pgs publish` prompts for missing information unless `-y, --yes` is supplied.
+
+| Option | Description |
+| --- | --- |
+| `--name <id>` | Game ID, used as the subdomain. |
+| `--category <name>` | Category, using the exact label or its lowercase form. |
+| `--type <kind>` | Type accepted by the command: `standalone` or `connected`. |
+| `--oneliner <text>` | One-line storefront description. |
 | `--demo <url>` | Optional demo URL. |
-| `--yes` | Non-interactive: missing required fields abort. |
-| `--issue` | Skip auto-provision; open the GitHub Issue submission form instead. |
-| `--skip-checks` | Skip `gas check` before publish (not recommended). |
+| `-y, --yes` | Fail instead of prompting for missing required fields. |
+| `--skip-checks` | Skip the pre-publish compliance checks. |
 
-## Brand and UI rules (enforced)
+## Screencheck options
 
-Every game on the platform shares the same visual language. `gas check` enforces:
+`pgs screencheck` needs Playwright and Chromium installed in the target project. It builds the project unless told to skip the build.
 
-- No template placeholders (every `APPNAME` substituted)
-- No tracking SDKs
-- Brand fonts present (Manrope + Fraunces) — DOM/HTML text only; pixel fonts inside a game canvas are fine
-- No brand overrides (no redefining `--accent`, `--paper`, `--ink`, etc. outside the canonical theme file)
-- PWA manifest valid
-- Main bundle under 300 KB gzipped
-
-Full rules: <https://progamestore.online/contribute>
-
-## Relationship to `fas`
-
-| | fas | gas |
-|---|---|---|
-| Targets | FreeAppStore (`*.freeappstore.online`) | ProGameStore (`*.progamestore.online`) |
-| Org | freeappstore-online | progamestore-online |
-| Templates | standalone, connected | canvas, grid, 3d |
-| Identity | `~/.fas/config.json` | same file |
-
-You can install both side-by-side. `fas list` and `gas list` show the same combined list (filterable by store badge).
+| Option | Description |
+| --- | --- |
+| `--dir <path>` | Repository directory (default: current directory). |
+| `--port <n>` | Local static-server port (default: 4571). |
+| `--skip-build` | Use the existing `web/dist` build. |
+| `--screenshots` | Save PNGs in `screencheck-out/` in the target directory. |
+| `--url <url>` | Check a live URL instead of the local build. |
 
 ## License
 

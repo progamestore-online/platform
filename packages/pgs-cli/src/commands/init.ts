@@ -5,8 +5,8 @@ import { Command } from 'commander';
 import { assertValidAppId } from '../lib/app-id.js';
 
 // PGS templates always ship server-authoritative multiplayer scaffolding
-// (Worker + Durable Object + useRooms client hook). Single-player games
-// belong on FGS, not here. Each template repo must exist on GitHub before
+// (Worker + Durable Object + useRooms client hook). Each template repo
+// must exist on GitHub before
 // `pgs init <template>` works.
 const TEMPLATES = {
   // Turn-based vs remote opponent (chess, checkers, reversi).

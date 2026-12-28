@@ -1,12 +1,12 @@
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 
 const cli = resolve('dist/index.js');
-const forbidden = /\b(?:fgs|fas)\b|FreeGameStore|FreeAppStore/i;
+const forbidden = /\b(?:gas|fgs|fas)\b|FreeGameStore|FreeAppStore/i;
 
 test('built CLI help and scaffold instructions use PGS branding', () => {
   const help = spawnSync(process.execPath, [cli, '--help'], { encoding: 'utf8' });
@@ -44,4 +44,8 @@ test('built CLI help and scaffold instructions use PGS branding', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('README uses PGS branding', () => {
+  assert.doesNotMatch(readFileSync(new URL('./README.md', import.meta.url), 'utf8'), forbidden);
 });
