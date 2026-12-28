@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pricing — ProGameStore</title>
+  <meta name="description" content="Explore the ProGameStore catalogue." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Pricing — ProGameStore" />
+  <meta property="og:description" content="Explore the ProGameStore catalogue." />
+  <meta property="og:url" content="https://progamestore.online/pricing" />
+  <meta property="og:image" content="https://progamestore.online/icon-512.png?v=2026-11-18" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="canonical" href="https://progamestore.online/pricing" />
+  <link rel="icon" href="/favicon.svg?v=2026-11-18" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=2026-11-18" />
+  <link rel="stylesheet" href="style.css" />
+  <style>
+    .tier-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin: 2rem 0 3rem; }
+    @media (max-width: 720px) { .tier-grid { grid-template-columns: 1fr; } }
+    .tier { background: var(--panel, white); border: 1px solid var(--line); border-radius: 1rem; padding: 1.75rem; }
+    .tier.pro { border-color: var(--accent); }
+    .tier h3 { font-size: 1.4rem; font-weight: 800; margin-bottom: 0.25rem; letter-spacing: -0.01em; }
+    .tier .price { font-family: 'Fraunces', serif; font-size: 2rem; font-weight: 800; line-height: 1; margin: 0.5rem 0 0.25rem; }
+    .tier .price small { font-size: 0.7rem; font-weight: 500; color: var(--muted); letter-spacing: 0; }
+    .tier .blurb { color: var(--muted); font-size: 0.92rem; margin-bottom: 1.25rem; }
+    .tier ul { list-style: none; padding: 0; margin: 0; }
+    .tier li { padding: 0.45rem 0 0.45rem 1.5rem; font-size: 0.9rem; position: relative; border-bottom: 1px solid var(--line, #f0f0f0); }
+    .tier li:last-child { border-bottom: 0; }
+    .tier.free li::before { content: "\2713"; position: absolute; left: 0; color: #10b981; font-weight: 700; }
+    .tier.pro li::before { content: "+"; position: absolute; left: 0; color: var(--accent); font-weight: 700; }
+    .tier li small { display: block; color: var(--muted); font-size: 0.75rem; margin-top: 0.15rem; }
+    .tier .cta { display: inline-block; margin-top: 1.5rem; padding: 0.7rem 1.4rem; border-radius: 0.6rem; font-weight: 700; text-decoration: none; }
+    .tier.free .cta { background: #10b981; color: white; }
+    .tier.pro .cta { background: var(--accent); color: white; }
+    .commission { background: var(--panel, #faf5ff); border-left: 3px solid var(--accent); padding: 1rem 1.25rem; border-radius: 0.5rem; margin: 1.5rem 0; font-size: 0.92rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container">
+      <a href="/" class="family-brand" aria-label="ProGameStore home"><img src="/favicon.svg?v=2026-11-18" width="36" height="36" alt=""><span>Pro<span>Game</span>Store</span></a>
+      <button class="nav-toggle" onclick="this.nextElementSibling.classList.toggle('open')" aria-label="Menu"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 5h14M3 10h14M3 15h14"/></svg></button>
+      <nav>
+        <a href="/">Games</a>
+        <a href="https://freegamestore.online">Free Games</a>
+        <a href="/about.html">About</a>
+        <a href="/get-started.html">Get Started</a>
+        <a href="/docs.html">Docs</a>
+        <a href="/guidelines.html">Guidelines</a>
+        <a href="/pricing.html">Pricing</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="page-header"><h1>Pricing</h1><p>Pricing information is not available yet.</p></div>
+  </main>
+
+  <footer>
+    <div class="container">
+      <div class="footer-left">
+        <a href="/" class="family-brand" aria-label="ProGameStore home"><img src="/favicon.svg?v=2026-11-18" width="36" height="36" alt=""><span>Pro<span>Game</span>Store</span></a>
+        <p>Premium web games with superpowers.</p>
+      </div>
+      <div class="footer-links">
+        <a href="/about.html">About</a>
+        <a href="/get-started.html">Get Started</a>
+        <a href="/docs.html">Docs</a>
+        <a href="/pricing.html">Pricing</a>
+        <a href="/guidelines.html">Guidelines</a>
+        <a href="/privacy.html">Privacy</a>
+        <a href="/terms.html">Terms</a>
+        <a href="https://github.com/progamestore-online">GitHub</a>
+        <a href="https://freegamestore.online">FreeGameStore</a>
+      </div>
+    </div>
+  </footer>
+  <script src="/theme.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,115 @@
+{
+  "games": [
+    {
+      "id": "chess",
+      "name": "Chess",
+      "category": "strategy",
+      "icon": "&#9812;",
+      "iconBg": "#f3e8ff",
+      "description": "Play online vs. a friend over a real-time WebSocket connection, or vs. a Stockfish-backed engine. Voice control, post-game analysis, and curated puzzles included.",
+      "appUrl": "https://chess.progamestore.online",
+      "repo": "progamestore-online/chess",
+      "cfProject": "prochess",
+      "type": "multiplayer",
+      "developer": "ProGameStore",
+      "author": "ProGameStore Team",
+      "price": {
+        "model": "subscription",
+        "amountUsd": 2,
+        "period": "month",
+        "trialDays": 7
+      },
+      "features": [
+        "Server-authoritative multiplayer (Durable Objects)",
+        "Stockfish 16 engine + post-game analysis",
+        "1,000 curated Lichess puzzles",
+        "Voice control (\"knight to f3\")",
+        "Cross-device sync via your @progamestore account"
+      ],
+      "version": "0.1.0",
+      "firstPublished": "2026-05-20",
+      "lastUpdated": "2026-05-20",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "date": "2026-05-20",
+          "notes": "Initial PGS release. Lifted from progamestore-online/chess (single-player only) with the multiplayer Worker re-enabled on the @progamestore/games useRooms() hook."
+        }
+      ]
+    },
+    {
+      "id": "checkers",
+      "name": "Checkers",
+      "category": "strategy",
+      "icon": "&#9899;",
+      "iconBg": "#fef3c7",
+      "description": "Classic checkers with server-authoritative multiplayer. Mandatory captures, multi-jumps, king promotion. Play against a friend in real time.",
+      "appUrl": "https://checkers.progamestore.online",
+      "repo": "progamestore-online/checkers",
+      "cfProject": "checkers",
+      "type": "multiplayer",
+      "developer": "ProGameStore",
+      "author": "ProGameStore Team",
+      "price": {
+        "model": "subscription",
+        "amountUsd": 2,
+        "period": "month",
+        "trialDays": 7
+      },
+      "features": [
+        "Server-authoritative multiplayer (Durable Objects)",
+        "Full rules engine: mandatory captures, multi-jumps, king promotion",
+        "Real-time WebSocket gameplay via useRooms()",
+        "Room-based matchmaking with shareable codes",
+        "Cross-device sync via your @progamestore account"
+      ],
+      "version": "0.1.0",
+      "firstPublished": "2026-05-23",
+      "lastUpdated": "2026-05-23",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "date": "2026-05-23",
+          "notes": "Initial release. Server-authoritative checkers engine with mandatory captures, multi-jumps, and king promotion."
+        }
+      ]
+    },
+    {
+      "id": "pong",
+      "name": "Pong",
+      "category": "arcade",
+      "icon": "&#127955;",
+      "iconBg": "#ede9fe",
+      "description": "The original video game, now with real-time multiplayer. Two players, two paddles, one ball. First to 11 wins. Canvas-rendered at 60fps with WebSocket state sync.",
+      "appUrl": "https://pong.progamestore.online",
+      "repo": "progamestore-online/pong",
+      "cfProject": "pong",
+      "type": "multiplayer",
+      "developer": "ProGameStore",
+      "author": "ProGameStore Team",
+      "price": {
+        "model": "subscription",
+        "amountUsd": 1,
+        "period": "month",
+        "trialDays": 7
+      },
+      "features": [
+        "Real-time 2-player multiplayer via Durable Objects",
+        "Canvas rendering at 60fps, network sync at 20fps",
+        "P1 runs authoritative ball physics",
+        "First to 11 wins",
+        "Keyboard controls (arrow keys or W/S)"
+      ],
+      "version": "0.1.0",
+      "firstPublished": "2026-05-23",
+      "lastUpdated": "2026-05-23",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "date": "2026-05-23",
+          "notes": "Initial release. Real-time multiplayer pong with WebSocket relay."
+        }
+      ]
+    }
+  ]
+}
