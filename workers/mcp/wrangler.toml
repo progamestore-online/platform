@@ -1,0 +1,21 @@
+# Adapted from freegamestore-online/platform workers/mcp at 7e9e556130495e19bad34c2917dd598b7e154fc2 (MIT).
+name = "progamestore-mcp"
+main = "src/index.ts"
+compatibility_date = "2025-04-01"
+compatibility_flags = ["nodejs_compat"]
+[vars]
+AUTH_BASE = "https://auth.progamestore.online"
+[[routes]]
+pattern = "mcp.progamestore.online/*"
+zone_name = "progamestore.online"
+[[kv_namespaces]]
+binding = "OAUTH_KV"
+# Owner supplies the namespace id before deployment.
+[[services]]
+binding = "AUTH"
+service = "progamestore-auth"
+[durable_objects]
+bindings = [{ name = "MCP_OBJECT", class_name = "PgsMcpAgent" }]
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PgsMcpAgent"]
