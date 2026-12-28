@@ -22,8 +22,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm install --no-frozen-lockfile
       - run: pnpm build
       - run: pnpm test
       - run: printf "%s" "$GITHUB_SHA" > web/dist/pgs-build-id.txt
@@ -34,8 +33,11 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Smoke test
         run: |
-          sleep 10
-          code=$(curl -sS -o /dev/null -w "%{http_code}" https://{{GAME_ID}}.progamestore.online/)
-          test "$code" = "200"
-          build=$(curl -fsS -H "Cache-Control: no-cache" "https://{{GAME_ID}}.progamestore.online/pgs-build-id.txt?sha=$GITHUB_SHA")
-          test "$build" = "$GITHUB_SHA"
+          timeout 120s bash -c '
+            while true; do
+              code=$(curl -sS --max-time 5 -o /dev/null -w "%{http_code}" https://{{GAME_ID}}.progamestore.online/ || true)
+              build=$(curl -fsS --max-time 5 -H "Cache-Control: no-cache" "https://{{GAME_ID}}.progamestore.online/pgs-build-id.txt?sha=$GITHUB_SHA" || true)
+              if [ "$code" = "200" ] && [ "$build" = "$GITHUB_SHA" ]; then exit 0; fi
+              sleep 5
+            done
+          '

@@ -21,8 +21,7 @@ const registry = { listGames: async () => [] };
 const fetcher = async (url, options) => {
   assert.ok(!options.method || options.method === 'GET');
   if (url.includes('api.github.com')) return Response.json([]);
-  if (url.includes('dns-query')) return Response.json({ Status: 3 });
-  throw new Error('unexpected request');
+  return new Response(null, { status: 523 });
 };
 const run = (
   changes = {},
@@ -49,14 +48,14 @@ test('fixed scaffold files match the embedded plan and all templates', async () 
   ]) {
     const plan = await run({
       template,
-      name: '"\n${{ secrets.X }}',
+      name: '"\n\u0024{{ secrets.X }}',
       description: '"\nmalicious: true',
     });
     const config = JSON.parse(plan.files['wrangler.jsonc']);
     assert.deepEqual(config.durable_objects.bindings, [{ name: binding, class_name: cls }]);
     assert.deepEqual(config.migrations[0].new_sqlite_classes, [cls]);
     assert.ok(!plan.files['.github/workflows/deploy.yml'].includes('malicious'));
-    assert.match(plan.files['.github/workflows/deploy.yml'], /test "\$build" = "\$GITHUB_SHA"/);
+    assert.match(plan.files['.github/workflows/deploy.yml'], /\[ "\$build" = "\$GITHUB_SHA" \]/);
   }
 });
 
@@ -70,11 +69,7 @@ test('refuses invalid, reserved, recorded, existing and answering IDs', async ()
   );
   await assert.rejects(
     run({}, registry, async (url) =>
-      url.includes('api.github.com')
-        ? Response.json([])
-        : url.includes('dns-query')
-          ? Response.json({ Status: 0 })
-          : new Response('exists'),
+      url.includes('api.github.com') ? Response.json([]) : new Response('exists'),
     ),
     /already answers/,
   );
@@ -100,12 +95,6 @@ test('refuses unreadable checks, non-creators and live creation', async () => {
     /GitHub/,
   );
   await assert.rejects(
-    run({}, registry, async (url) =>
-      url.includes('api.github.com') ? Response.json([]) : Response.json({ Status: 2 }),
-    ),
-    /address/,
-  );
-  await assert.rejects(
     run({}, registry, async (url) => {
       if (url.includes('api.github.com')) return Response.json([]);
       if (url.includes('dns-query')) return Response.json({ Status: 0 });
@@ -113,4 +102,21 @@ test('refuses unreadable checks, non-creators and live creation', async () => {
     }),
     /address/,
   );
+});
+
+test('only specified Cloudflare errors mean an address is free', async () => {
+  for (const status of [521, 522, 523, 530]) {
+    const result = await run({}, registry, async (url) =>
+      url.includes('api.github.com') ? Response.json([]) : new Response(null, { status }),
+    );
+    assert.equal(result.dry_run, true);
+  }
+  for (const status of [200, 404, 500, 520, 524]) {
+    await assert.rejects(
+      run({}, registry, async (url) =>
+        url.includes('api.github.com') ? Response.json([]) : new Response(null, { status }),
+      ),
+      /already answers/,
+    );
+  }
 });

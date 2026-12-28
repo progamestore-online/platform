@@ -34,6 +34,6 @@ test('deployment scaffold fails when the smoke test is not 200', async () => {
   );
   const rendered = renderScaffold(workflow, 'my-game', 'template-realtime');
   assert.match(rendered, /https:\/\/my-game\.progamestore\.online\//);
-  assert.match(rendered, /test "\$code" = "200"/);
+  assert.match(rendered, /\[ "\$code" = "200" \]/);
   assert.doesNotMatch(rendered, /\{\{GAME_ID\}\}/);
 });

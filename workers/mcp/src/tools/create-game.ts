@@ -86,27 +86,17 @@ export async function createGame(
     throw new Error('Unable to check GitHub repositories');
   }
   if (found) throw new Error('Repository already exists');
-  // DNS NXDOMAIN is an authoritative negative; network errors and other DNS failures are unknown.
-  let dns: { Status?: number };
+  // Cloudflare's wildcard DNS means an unused address still resolves.
+  let status: number;
   try {
-    const response = await fetcher(
-      `https://cloudflare-dns.com/dns-query?name=${input.id}.progamestore.online&type=A`,
-      { headers: { Accept: 'application/dns-json' }, redirect: 'error' },
-    );
-    if (!response.ok) throw new Error();
-    dns = (await response.json()) as { Status?: number };
-    if (!dns || (dns.Status !== 0 && dns.Status !== 3)) throw new Error();
+    const response = await fetcher(`https://${input.id}.progamestore.online/`, {
+      redirect: 'manual',
+    });
+    status = response.status;
   } catch {
     throw new Error('Unable to check game address');
   }
-  if (dns.Status !== 3) {
-    try {
-      await fetcher(`https://${input.id}.progamestore.online/`, { redirect: 'manual' });
-    } catch {
-      throw new Error('Unable to check game address');
-    }
-    throw new Error('Game address already answers');
-  }
+  if (![521, 522, 523, 530].includes(status)) throw new Error('Game address already answers');
   return {
     dry_run: true,
     game: {
