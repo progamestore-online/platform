@@ -114,3 +114,54 @@ test('fixture build is offline and production refuses its output', () => {
   assert.notEqual(production.status, 0);
   assert.match(production.stderr, /Production output directory must be empty/);
 });
+
+test('production builds are offline, reproducible, and share site navigation', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pgs-repro-'));
+  try {
+    const guard = path.join(dir, 'guard.cjs');
+    fs.writeFileSync(
+      guard,
+      "require('https').request = () => { throw new Error('network used'); };\n",
+    );
+    const outputs = ['one', 'two'].map((name) => {
+      const output = path.join(dir, name);
+      const result = spawnSync(process.execPath, ['--require', guard, 'build.js'], {
+        cwd: root,
+        env: { ...process.env, FIXTURE: '', FGS_DIST: output },
+        encoding: 'utf8',
+      });
+      assert.equal(result.status, 0, result.stderr);
+      return output;
+    });
+    const files = (dir, prefix = '') =>
+      fs
+        .readdirSync(dir, { withFileTypes: true })
+        .flatMap((e) =>
+          e.isDirectory()
+            ? files(path.join(dir, e.name), path.join(prefix, e.name))
+            : [path.join(prefix, e.name)],
+        );
+    for (const file of files(outputs[0])) {
+      assert.deepEqual(
+        fs.readFileSync(path.join(outputs[0], file)),
+        fs.readFileSync(path.join(outputs[1], file)),
+        file,
+      );
+    }
+    const sitemap = fs.readFileSync(path.join(outputs[0], 'sitemap.xml'), 'utf8');
+    assert.doesNotMatch(sitemap, /\.html<\/loc>/);
+    assert.match(sitemap, /\/games\/pong<\/loc>/);
+    const html = files(outputs[0]).filter((file) => file.endsWith('.html'));
+    const chrome = html.map((file) => {
+      const content = fs.readFileSync(path.join(outputs[0], file), 'utf8');
+      return [
+        content.match(/<header>[\s\S]*?<\/header>/)?.[0],
+        content.match(/<footer>[\s\S]*?<\/footer>/)?.[0],
+      ];
+    });
+    for (const item of chrome) assert.deepEqual(item, chrome[0]);
+    assert.ok(chrome[0][0] && chrome[0][1]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
