@@ -45,7 +45,13 @@
     "test": "vitest run"
   },
   "peerDependencies": {
+    "@types/react": "^19.0.0",
     "react": "^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@types/react": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/react": "^19.2.14",
