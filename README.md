@@ -34,6 +34,12 @@ What it does **not** have yet (TODOs for the rooms feature):
 
 See the FGS platform at `~/dev/stores/fgs/platform` for the reference shape — PGS will diverge as Pro-specific features land.
 
+## MCP server
+
+The MCP package is in `workers/mcp`. Its owner release steps and post-release checks are in [workers/mcp/RELEASE.md](workers/mcp/RELEASE.md). The server is not live yet.
+
+To refresh the SDK reference after changing `packages/games-sdk`, run `pnpm --filter @progamestore/games build`, then `node workers/mcp/scripts/generate-sdk.mjs` and format the generated file with Biome.
+
 ## Development
 
 ```bash
