@@ -1,4 +1,15 @@
 import { DurableObject } from 'cloudflare:workers';
+import { renderCreationFiles, runCreation } from './creation.js';
+import {
+  commitCreationFiles,
+  createRepositoryFromTemplate,
+  findGithubRepository,
+  hasCreationCommit,
+  listRepoFiles,
+  readGithubRepository,
+  readRepoFile,
+} from './github.js';
+import type { Template } from './scaffold.js';
 
 export interface GameRecord extends Record<string, string | null> {
   id: string;
@@ -79,6 +90,120 @@ export class GameRegistry extends DurableObject {
       .toArray();
     if (!rows.length) throw new Error('Game ID is already reserved or recorded');
     return rows[0];
+  }
+
+  async startCreation(input: {
+    gameId: string;
+    name: string;
+    template: string;
+    ownerId: string;
+  }): Promise<CreationRecord> {
+    // Schedule first so a failed alarm write cannot leave a permanently running reservation.
+    await this.ctx.storage.setAlarm(Date.now() + 1000);
+    return this.reserveCreation(input);
+  }
+
+  async alarm(): Promise<void> {
+    const env = this.env as { GITHUB_TOKEN?: string; MCP_READ_ONLY?: string };
+    const pending = this.ctx.storage.sql
+      .exec<CreationRecord>(
+        `SELECT ${creationColumns} FROM creations WHERE state = 'running' ORDER BY rowid`,
+      )
+      .toArray();
+    for (const record of pending) {
+      const repo = `progamestore-online/${record.gameId}`;
+      await runCreation(record, {
+        save: async (current) => this.updateCreation(current.creationId, current),
+        findRepository: async (id) => {
+          if (env.MCP_READ_ONLY === '1') throw new Error('MCP is read-only');
+          return findGithubRepository(id, env.GITHUB_TOKEN);
+        },
+        createRepository: async (current) => {
+          let status: number;
+          try {
+            status = (
+              await fetch(`https://${current.gameId}.progamestore.online/`, { redirect: 'manual' })
+            ).status;
+          } catch {
+            throw new Error('Unable to check game address');
+          }
+          if (![521, 522, 523, 530].includes(status))
+            throw new Error('Game address already answers');
+          return createRepositoryFromTemplate(
+            current.gameId,
+            current.template,
+            current.creationId,
+            env.GITHUB_TOKEN,
+          );
+        },
+        ensureScaffold: async (current) => {
+          const identity = await readGithubRepository(repo, env.GITHUB_TOKEN);
+          if (identity.id !== current.repoId) throw new Error('Repository identity changed');
+          if (await hasCreationCommit(repo, current.creationId, env.GITHUB_TOKEN)) return 'already';
+          const paths = await listRepoFiles(repo, env.GITHUB_TOKEN);
+          const required = [
+            'package.json',
+            'web/package.json',
+            'web/index.html',
+            'web/src/App.tsx',
+            'CLAUDE.md',
+            'LICENSE',
+          ];
+          const source: Record<string, string> = {};
+          for (const path of required) {
+            const file = await readRepoFile(repo, path, env.GITHUB_TOKEN);
+            const binary = atob(file.content);
+            source[path] = new TextDecoder('utf-8', { fatal: true }).decode(
+              Uint8Array.from(binary, (c) => c.charCodeAt(0)),
+            );
+          }
+          const rendered = renderCreationFiles(
+            source,
+            current.gameId,
+            current.name,
+            current.template as Template,
+          );
+          if (!paths.includes('.github/workflows/ci.yml'))
+            delete rendered['.github/workflows/ci.yml'];
+          const changes = Object.entries(rendered).map(([path, content]) => ({ path, content }));
+          if (current.repoId === null) throw new Error('Missing repository identity');
+          await commitCreationFiles(
+            repo,
+            current.repoId,
+            changes,
+            env.GITHUB_TOKEN,
+            current.creationId,
+          );
+          return 'done';
+        },
+        ensureOwner: async (current) => {
+          const identity = await readGithubRepository(repo, env.GITHUB_TOKEN);
+          if (identity.id !== current.repoId) throw new Error('Repository identity changed');
+          const rows = this.ctx.storage.sql
+            .exec<GameRecord>(
+              `INSERT INTO games(id, name, repo, owner_id, state, created_at)
+             VALUES (?, ?, ?, ?, 'ready', ?) ON CONFLICT(id) DO NOTHING
+             RETURNING id, name, repo, owner_id AS ownerId, state, created_at AS createdAt`,
+              current.gameId,
+              current.name,
+              repo,
+              current.ownerId,
+              new Date().toISOString(),
+            )
+            .toArray();
+          if (rows.length) return 'done';
+          const existing = this.ctx.storage.sql
+            .exec<GameRecord>(
+              `SELECT id, name, repo, owner_id AS ownerId, state, created_at AS createdAt FROM games WHERE id = ?`,
+              current.gameId,
+            )
+            .toArray()[0];
+          if (!existing || existing.ownerId !== current.ownerId || existing.repo !== repo)
+            throw new Error('Game ownership conflict');
+          return 'already';
+        },
+      });
+    }
   }
 
   async getCreation(creationId: string): Promise<CreationRecord | null> {

@@ -98,3 +98,163 @@ test('rendered template changes can be applied to a temporary tree', async () =>
     await rm(root, { recursive: true, force: true });
   }
 });
+
+const { creationStatus } = await import('../src/creation.ts');
+test('creation status reports steps and earliest release while refusing other users', async () => {
+  const record = {
+    creationId: 'c',
+    gameId: 'my-game',
+    ownerId: 'owner',
+    state: 'failed',
+    reserveStep: 'done',
+    repoStep: 'already',
+    scaffoldStep: 'failed',
+    ownerStep: 'pending',
+    error: 'failed',
+  };
+  const store = { getCreation: async () => record };
+  const fake = async (url) =>
+    url.includes('api.github.com')
+      ? Response.json({
+          workflow_runs: [
+            {
+              status: 'completed',
+              conclusion: 'success',
+              html_url: 'https://example.com/later',
+              created_at: '2026-02-01T00:00:00Z',
+            },
+            {
+              status: 'completed',
+              conclusion: 'failure',
+              html_url: 'https://example.com/first',
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ],
+        })
+      : new Response(null, { status: 523 });
+  const status = await creationStatus(store, 'c', 'owner', 'token', fake);
+  assert.deepEqual(status.steps, {
+    reserve: '+',
+    repository: '~',
+    scaffold: '-',
+    owner: 'unknown',
+  });
+  assert.deepEqual(status.firstRelease, {
+    status: 'completed',
+    conclusion: 'failure',
+    url: 'https://example.com/first',
+  });
+  assert.equal(status.address, 'not answering');
+  await assert.rejects(creationStatus(store, 'c', 'other', 'token', fake), /Unknown creation/);
+});
+
+test('creation status does not turn unreadable external state into success', async () => {
+  const store = {
+    getCreation: async () => ({
+      creationId: 'c',
+      gameId: 'my-game',
+      ownerId: 'owner',
+      state: 'running',
+      reserveStep: 'done',
+      repoStep: 'pending',
+      scaffoldStep: 'pending',
+      ownerStep: 'pending',
+      error: null,
+    }),
+  };
+  const status = await creationStatus(store, 'c', 'owner', 'token', async () => {
+    throw Error('offline');
+  });
+  assert.equal(status.address, 'unknown');
+  assert.equal(status.firstRelease, 'unknown');
+});
+
+const { runCreation } = await import('../src/creation.ts');
+function freshProgress() {
+  return {
+    creationId: 'c',
+    gameId: 'my-game',
+    name: 'Name',
+    template: 'template-realtime',
+    ownerId: 'owner',
+    state: 'running',
+    reserveStep: 'done',
+    repoStep: 'pending',
+    scaffoldStep: 'pending',
+    ownerStep: 'pending',
+    repoId: null,
+    error: null,
+  };
+}
+test('creation retries each failed step and retains checkpoints', async () => {
+  for (const failure of ['findRepository', 'createRepository', 'ensureScaffold', 'ensureOwner']) {
+    let fail = true;
+    let existing = null;
+    const saved = [];
+    const record = freshProgress();
+    const ops = {
+      save: async (r) => saved.push(structuredClone(r)),
+      findRepository: async () => {
+        if (fail && failure === 'findRepository') throw Error('unreadable');
+        return existing;
+      },
+      createRepository: async () => {
+        if (fail && failure === 'createRepository') throw Error('create failed');
+        existing = { id: 123, description: 'PGS creation c' };
+        return existing;
+      },
+      ensureScaffold: async () => {
+        if (fail && failure === 'ensureScaffold') throw Error('scaffold failed');
+        return 'done';
+      },
+      ensureOwner: async () => {
+        if (fail && failure === 'ensureOwner') throw Error('owner failed');
+        return 'done';
+      },
+    };
+    await runCreation(record, ops);
+    assert.equal(record.state, 'failed');
+    assert.ok(saved.length);
+    fail = false;
+    record.state = 'running';
+    await runCreation(record, ops);
+    assert.equal(record.state, 'complete');
+    assert.equal(record.repoId, 123);
+    assert.equal(record.scaffoldStep, 'done');
+    assert.equal(record.ownerStep, 'done');
+  }
+});
+
+test('lost create response is recoverable by marker, other repositories are untouched', async () => {
+  const record = freshProgress();
+  let repo = null;
+  let writes = 0;
+  const ops = {
+    save: async () => {},
+    findRepository: async () => repo,
+    createRepository: async () => {
+      repo = { id: 123, description: 'PGS creation c' };
+      throw Error('lost response');
+    },
+    ensureScaffold: async () => {
+      writes++;
+      return 'done';
+    },
+    ensureOwner: async () => {
+      writes++;
+      return 'done';
+    },
+  };
+  await runCreation(record, ops);
+  assert.equal(record.state, 'failed');
+  record.state = 'running';
+  await runCreation(record, ops);
+  assert.equal(record.repoStep, 'already');
+  assert.equal(record.state, 'complete');
+  const foreign = freshProgress();
+  repo = { id: 456, description: 'unrelated' };
+  writes = 0;
+  await runCreation(foreign, ops);
+  assert.equal(foreign.state, 'failed');
+  assert.equal(writes, 0);
+});

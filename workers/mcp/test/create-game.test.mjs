@@ -75,10 +75,10 @@ test('refuses invalid, reserved, recorded, existing and answering IDs', async ()
   );
 });
 
-test('refuses unreadable checks, non-creators and live creation', async () => {
+test('refuses unreadable checks, non-creators and unconfirmed live creation', async () => {
   await assert.rejects(run({}, registry, fetcher, 'other'), /not enabled/);
   await assert.rejects(run({}, registry, fetcher, 'user', ''), /not enabled/);
-  await assert.rejects(run({ dry_run: false }), /not available/);
+  await assert.rejects(run({ dry_run: false }), /Confirmation/);
   await assert.rejects(
     run(
       {},

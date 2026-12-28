@@ -5,6 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { McpAgent } from 'agents/mcp';
 import { z } from 'zod';
 import authHandler, { refuseRevokedGrant } from './auth-handler.js';
+import { creationStatus } from './creation.js';
 import { withBoundedBody, withOriginPolicy, withRateLimits } from './guards.js';
 import { whoami } from './identity.js';
 import { MCP_ACCESS_TOKEN_TTL_SECONDS } from './oauth-config.js';
@@ -79,7 +80,7 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
     this.server.registerTool(
       'create_game',
       {
-        description: 'Plan a game creation with dry_run: true. Live creation is not available yet.',
+        description: 'Plan a game creation or start one with confirm: true.',
         inputSchema: {
           id: z.string(),
           name: z.string(),
@@ -87,17 +88,35 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
           category: z.string(),
           template: z.enum(['template-realtime', 'template-turn-based', 'template-3d-persistent']),
           dry_run: z.boolean(),
+          confirm: z.boolean().optional(),
         },
       },
       async (input) =>
+        result(async () => {
+          const user = await identity();
+          const work = () =>
+            createGame(
+              input,
+              user,
+              this.env.MCP_CREATOR_IDS,
+              registry,
+              this.env.GITHUB_TOKEN,
+              fetch,
+              this.env.MCP_READ_ONLY,
+            );
+          return input.dry_run ? work() : audited(registry, user, 'create_game', work);
+        }),
+    );
+    this.server.registerTool(
+      'creation_status',
+      {
+        description: 'Show game creation progress, first release, and address status.',
+        inputSchema: { creation_id: z.string() },
+        annotations,
+      },
+      async ({ creation_id }) =>
         result(async () =>
-          createGame(
-            input,
-            await identity(),
-            this.env.MCP_CREATOR_IDS,
-            registry,
-            this.env.GITHUB_TOKEN,
-          ),
+          creationStatus(registry, creation_id, await identity(), this.env.GITHUB_TOKEN),
         ),
     );
     this.server.registerTool(

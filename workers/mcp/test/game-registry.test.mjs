@@ -26,7 +26,15 @@ function registry() {
       return { toArray: () => rows };
     },
   };
-  return { store: new GameRegistry({ storage: { sql: eager } }, {}), db };
+  const alarms = [];
+  return {
+    store: new GameRegistry(
+      { storage: { sql: eager, setAlarm: async (when) => alarms.push(when) } },
+      {},
+    ),
+    db,
+    alarms,
+  };
 }
 const input = {
   gameId: 'new-game',
@@ -110,4 +118,175 @@ test('only the same owner can resume a failed creation without losing progress',
     store.updateCreation('missing', { ...resumed, state: 'failed' }),
     /Unknown creation/,
   );
+});
+
+test('live tool schedules one reservation, audits it, and alarm completes using fake GitHub', async () => {
+  const { createGame } = await import('../src/tools/create-game.ts');
+  const { audited } = await import('../src/tools/audit.ts');
+  const { store, alarms } = registry();
+  const original = globalThis.fetch;
+  const game = {
+    id: 'new-game',
+    name: 'New game',
+    description: 'Description',
+    category: 'arcade',
+    template: 'template-realtime',
+    dry_run: false,
+    confirm: true,
+  };
+  let repository = null;
+  let committed = false;
+  let commitMessage = '';
+  let created = 0;
+  const source = {
+    'package.json': JSON.stringify({
+      name: 'APPNAME',
+      scripts: { build: 'pnpm --filter @APPNAME/web build' },
+    }),
+    'web/package.json': JSON.stringify({ name: '@APPNAME/web', scripts: { test: 'vitest run' } }),
+    'web/index.html': '<title>APPNAME</title>',
+    'web/src/App.tsx': "const gameId = 'APPNAME'; const title = <h1>APPNAME</h1>;",
+    'CLAUDE.md': '# APPNAME',
+    LICENSE: 'Copyright APPNAME',
+  };
+  globalThis.fetch = async (url, options = {}) => {
+    if (!url.startsWith('https://api.github.com/')) return new Response(null, { status: 523 });
+    const path = url.slice('https://api.github.com/'.length);
+    const method = options.method || 'GET';
+    if (path.startsWith('orgs/progamestore-online/repos?'))
+      return Response.json(repository ? [{ name: 'new-game' }] : []);
+    if (path === 'repos/progamestore-online/template-realtime/generate') {
+      created++;
+      const body = JSON.parse(options.body);
+      repository = {
+        id: 123,
+        full_name: 'progamestore-online/new-game',
+        description: body.description,
+      };
+      return Response.json(repository);
+    }
+    if (path === 'repos/progamestore-online/new-game') return Response.json(repository);
+    if (path.includes('/commits?sha=main'))
+      return Response.json(committed ? [{ commit: { message: commitMessage } }] : []);
+    if (path.endsWith('/git/trees/HEAD?recursive=1'))
+      return Response.json({
+        tree: [...Object.keys(source), '.github/workflows/ci.yml'].map((path) => ({
+          path,
+          type: 'blob',
+          mode: '100644',
+        })),
+      });
+    if (path.includes('/contents/')) {
+      const name = path.split('/contents/')[1].split('/').map(decodeURIComponent).join('/');
+      const bytes = Buffer.from(source[name]);
+      return Response.json({
+        type: 'file',
+        encoding: 'base64',
+        content: bytes.toString('base64'),
+        size: bytes.length,
+      });
+    }
+    if (path.endsWith('/git/blobs')) return Response.json({ sha: 'blob' });
+    if (path.endsWith('/git/ref/heads/main')) return Response.json({ object: { sha: 'parent' } });
+    if (path.endsWith('/git/commits/parent')) return Response.json({ tree: { sha: 'base' } });
+    if (path.endsWith('/git/trees') && method === 'POST') return Response.json({ sha: 'tree' });
+    if (path.endsWith('/git/commits') && method === 'POST') {
+      commitMessage = JSON.parse(options.body).message;
+      return Response.json({ sha: 'commit' });
+    }
+    if (path.endsWith('/git/refs/heads/main')) {
+      committed = true;
+      throw new Error('lost branch update response');
+    }
+    throw Error(`Unexpected fake request ${method} ${path}`);
+  };
+  try {
+    await assert.rejects(
+      createGame({ ...game, confirm: false }, 'owner', 'owner', store, 'token'),
+      /Confirmation/,
+    );
+    await assert.rejects(createGame(game, 'other', 'owner', store, 'token'), /not enabled/);
+    await assert.rejects(
+      createGame(game, 'owner', 'owner', store, 'token', globalThis.fetch, '1'),
+      /read-only/,
+    );
+    const result = await audited(store, 'owner', 'create_game', () =>
+      createGame(game, 'owner', 'owner', store, 'token'),
+    );
+    assert.equal(result.dry_run, false);
+    assert.ok(alarms.length);
+    await assert.rejects(createGame(game, 'owner', 'owner', store, 'token'), /reserved/);
+    store.env = { GITHUB_TOKEN: 'fake' };
+    await store.alarm();
+    assert.equal((await store.getCreation(result.creation_id)).state, 'failed');
+    const resumed = await createGame(game, 'owner', 'owner', store, 'token');
+    assert.equal(resumed.creation_id, result.creation_id);
+    await store.alarm();
+    assert.equal(created, 1);
+    assert.equal(committed, true);
+    assert.equal((await store.getCreation(result.creation_id)).state, 'complete');
+    assert.equal((await store.listGames())[0].ownerId, 'owner');
+    assert.equal((await store.listAudit('owner'))[0].action, 'create_game');
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('alarm refuses an existing foreign repository without touching it', async () => {
+  const { createGame } = await import('../src/tools/create-game.ts');
+  const { store } = registry();
+  store.env = { GITHUB_TOKEN: 'fake' };
+  const original = globalThis.fetch;
+  const writes = [];
+  globalThis.fetch = async (url, options = {}) => {
+    const method = options.method || 'GET';
+    if (method !== 'GET') writes.push({ url, method });
+    if (url.includes('/orgs/progamestore-online/repos?'))
+      return Response.json([{ name: 'new-game' }]);
+    if (url.endsWith('/repos/progamestore-online/new-game'))
+      return Response.json({
+        id: 567,
+        full_name: 'progamestore-online/new-game',
+        description: 'foreign',
+      });
+    throw Error('unexpected fake request');
+  };
+  try {
+    const game = {
+      id: 'new-game',
+      name: 'New game',
+      description: 'D',
+      category: 'arcade',
+      template: 'template-realtime',
+      dry_run: false,
+      confirm: true,
+    };
+    const created = await createGame(game, 'owner', 'owner', store, 'fake');
+    await store.alarm();
+    const failed = await store.getCreation(created.creation_id);
+    assert.equal(failed.state, 'failed');
+    assert.equal(failed.repoStep, 'failed');
+    assert.equal(writes.length, 0);
+    assert.equal((await store.listGames()).length, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('alarm observes read-only mode before contacting GitHub', async () => {
+  const { store } = registry();
+  const record = await store.startCreation(input);
+  store.env = { GITHUB_TOKEN: 'fake', MCP_READ_ONLY: '1' };
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw Error('unexpected network');
+  };
+  try {
+    await store.alarm();
+    const failed = await store.getCreation(record.creationId);
+    assert.equal(failed.state, 'failed');
+    assert.match(failed.error, /read-only/);
+  } finally {
+    globalThis.fetch = original;
+  }
 });

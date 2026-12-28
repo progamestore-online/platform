@@ -258,3 +258,29 @@ test('retries a branch conflict against the new parent without force', async () 
     },
   );
 });
+
+test('creation commit marker permits recovery only after the marked commit appears', async () => {
+  const { hasCreationCommit } = await import('../src/github.ts');
+  await withFake(
+    (call) => {
+      assert.match(call.path, /commits\?sha=main/);
+      return Response.json([
+        { commit: { message: 'Unrelated' } },
+        { commit: { message: `Initialize game\n\nPGS-Creation: ${marker}` } },
+      ]);
+    },
+    async () => {
+      assert.equal(await hasCreationCommit(repo, marker, 'token'), true);
+      assert.equal(
+        await hasCreationCommit(repo, 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa', 'token'),
+        false,
+      );
+    },
+  );
+  await withFake(
+    () => new Response('', { status: 403 }),
+    async () => {
+      await assert.rejects(hasCreationCommit(repo, marker, 'token'), /403/);
+    },
+  );
+});

@@ -233,8 +233,10 @@ export async function commitCreationFiles(
   repoId: number,
   changes: Array<{ path: string; content: string | null }>,
   token?: string,
+  creationId?: string,
 ): Promise<string> {
   validateRepo(repo);
+  if (creationId && !/^[0-9a-f-]{36}$/i.test(creationId)) throw new Error('Invalid creation ID');
   if (!Number.isSafeInteger(repoId) || repoId <= 0) throw new Error('Invalid GitHub repository ID');
   if (!changes.length) throw new Error('No files supplied');
   const paths = new Set<string>();
@@ -281,7 +283,7 @@ export async function commitCreationFiles(
     })) as { sha?: unknown };
     if (typeof tree?.sha !== 'string' || !tree.sha) throw new Error('Invalid GitHub tree response');
     const commit = (await write(`repos/${repo}/git/commits`, 'POST', {
-      message: 'Initialize game',
+      message: creationId ? `Initialize game\n\nPGS-Creation: ${creationId}` : 'Initialize game',
       tree: tree.sha,
       parents: [parent],
     })) as { sha?: unknown };
@@ -296,4 +298,47 @@ export async function commitCreationFiles(
     }
   }
   throw new Error('Unable to update main');
+}
+
+/** Enumerate the organization to distinguish absence from an unreadable 404. */
+export async function findGithubRepository(
+  gameId: string,
+  token?: string,
+): Promise<GithubRepository | null> {
+  const repo = `progamestore-online/${gameId}`;
+  validateRepo(repo);
+  for (let page = 1; page <= 100; page++) {
+    const result = await github(
+      token,
+      `orgs/progamestore-online/repos?type=all&per_page=100&page=${page}`,
+    );
+    if (!Array.isArray(result) || result.some((entry) => !entry || typeof entry.name !== 'string'))
+      throw new Error('Unable to check GitHub repositories');
+    if (result.some((entry) => entry.name.toLowerCase() === gameId.toLowerCase()))
+      return readGithubRepository(repo, token);
+    if (result.length < 100) return null;
+  }
+  throw new Error('Unable to check GitHub repositories');
+}
+
+/** Detect an initialization commit after an ambiguous branch-update response. */
+export async function hasCreationCommit(
+  repo: string,
+  creationId: string,
+  token?: string,
+): Promise<boolean> {
+  validateRepo(repo);
+  if (!/^[0-9a-f-]{36}$/i.test(creationId)) throw new Error('Invalid creation ID');
+  const expected = `Initialize game\n\nPGS-Creation: ${creationId}`;
+  for (let page = 1; page <= 100; page++) {
+    const result = await github(token, `repos/${repo}/commits?sha=main&per_page=100&page=${page}`);
+    if (
+      !Array.isArray(result) ||
+      result.some((entry) => typeof entry?.commit?.message !== 'string')
+    )
+      throw new Error('Unable to inspect repository commits');
+    if (result.some((entry) => entry.commit.message === expected)) return true;
+    if (result.length < 100) return false;
+  }
+  throw new Error('Unable to inspect repository commits');
 }
