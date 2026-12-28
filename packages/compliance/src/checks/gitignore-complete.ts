@@ -26,8 +26,7 @@ const REQUIRED: RequiredPattern[] = [
   },
   {
     name: 'dist',
-    test: (line) =>
-      /^dist\/?$/.test(line) || /^web\/dist\/?$/.test(line) || line === '**/dist',
+    test: (line) => /^dist\/?$/.test(line) || /^web\/dist\/?$/.test(line) || line === '**/dist',
   },
   {
     name: '.env',
