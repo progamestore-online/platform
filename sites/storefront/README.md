@@ -12,6 +12,7 @@ Vendored from `freegamestore-online/freegamestore` on 2026-05-20 and rebranded f
 
 ```bash
 node build.js
+# From the repository root: pnpm exec playwright install chromium && pnpm test
 cd dist && python3 -m http.server 9876
 # open http://localhost:9876
 ```
@@ -25,7 +26,7 @@ Edit `registry.json`. Each game declares:
 - `price`: `{ model, amountUsd, period, trialDays }`
 - `features`: list of bullet points for the detail page
 
-Push to main validates/builds only. This catalogue is dormant; the marketing repository owns the live coming-soon site. A deliberate manual workflow dispatch with `launch_catalogue=true` is required to launch this catalogue. See [BRAND.md](BRAND.md).
+The marketing repository publishes the live site using the platform commit in its `platform-pin.json`.
 
 ## Layout
 
@@ -40,5 +41,4 @@ Push to main validates/builds only. This catalogue is dormant; the marketing rep
 - "Premium web games" copy, subscription pricing model
 - No quality dashboard yet (PGS doesn't have a scheduled auditor)
 - No leaderboard pages (per-game leaderboards live in the games themselves)
-- No "Get Started" / "Build" pages (those live in the platform docs)
-- Cross-store search points at FreeGameStore (free-game alternatives) instead of FreeAppStore
+- Catalogue search uses only the local registry
