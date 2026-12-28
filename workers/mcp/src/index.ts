@@ -8,8 +8,9 @@ import authHandler, { refuseRevokedGrant } from './auth-handler.js';
 import { withBoundedBody, withOriginPolicy, withRateLimits } from './guards.js';
 import { whoami } from './identity.js';
 import { MCP_ACCESS_TOKEN_TTL_SECONDS } from './oauth-config.js';
+import { audited } from './tools/audit.js';
 import { gameInfo, listGames, templates } from './tools/catalog.js';
-import { listFiles, readFile, searchFiles } from './tools/game-files.js';
+import { deleteFile, listFiles, readFile, searchFiles, writeFiles } from './tools/game-files.js';
 import type { Env, McpProps } from './tools/registration.js';
 import { toolResult as result } from './tools/result.js';
 
@@ -67,6 +68,82 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
       },
       async ({ game_id, query }) =>
         result(() => searchFiles(registry, game_id, query, this.env.GITHUB_TOKEN)),
+    );
+    const identity = async () => {
+      if (!this.props?.token) throw new Error('Authentication required');
+      return (
+        await whoami(this.env.AUTH, this.props.token, this.props.sub, this.env.MCP_CREATOR_IDS)
+      ).id;
+    };
+    this.server.registerTool(
+      'write_files',
+      {
+        description:
+          'Write 1 to 100 text or base64 files in one commit on main. Maximum 512 KiB per file and 512 KiB per call (decoded content); the HTTP request limit is 1 MiB.',
+        inputSchema: {
+          game_id: z.string(),
+          files: z.array(
+            z.object({
+              path: z.string(),
+              content: z.string(),
+              encoding: z.enum(['text', 'base64']),
+            }),
+          ),
+        },
+      },
+      async ({ game_id, files }) =>
+        result(() =>
+          audited(registry, this.props?.sub ?? '', 'write_files', async () =>
+            writeFiles(
+              registry,
+              await identity(),
+              game_id,
+              files,
+              this.env.MCP_READ_ONLY,
+              this.env.GITHUB_TOKEN,
+            ),
+          ),
+        ),
+    );
+    this.server.registerTool(
+      'delete_file',
+      {
+        description: 'Delete a game file from main; confirm must be true. Set dry_run to preview.',
+        inputSchema: {
+          game_id: z.string(),
+          path: z.string(),
+          dry_run: z.boolean(),
+          confirm: z.boolean().optional(),
+        },
+      },
+      async ({ game_id, path, dry_run, confirm }) =>
+        result(() =>
+          audited(
+            registry,
+            this.props?.sub ?? '',
+            dry_run ? 'delete_file dry_run' : 'delete_file',
+            async () =>
+              deleteFile(
+                registry,
+                await identity(),
+                game_id,
+                path,
+                dry_run,
+                confirm === true,
+                this.env.MCP_READ_ONLY,
+                this.env.GITHUB_TOKEN,
+              ),
+          ),
+        ),
+    );
+    this.server.registerTool(
+      'mcp_audit_log',
+      {
+        description: 'Show your recent MCP write audit entries.',
+        inputSchema: {},
+        annotations,
+      },
+      async () => result(async () => registry.listAudit(await identity())),
     );
     this.server.registerTool(
       'whoami',

@@ -2,6 +2,19 @@
 
 /** Reject paths that could escape a game repository or alter GitHub workflows. */
 export function validateWritePath(path: string): void {
+  let decoded = path;
+  try {
+    for (let i = 0; i < 5; i++) {
+      const next = decodeURIComponent(decoded);
+      if (next === decoded) break;
+      decoded = next;
+    }
+  } catch {
+    throw new Error('Invalid or protected repository path');
+  }
+  if (decoded !== path && decoded.includes('%'))
+    throw new Error('Invalid or protected repository path');
+  path = decoded;
   if (
     !path ||
     path.startsWith('/') ||
@@ -45,7 +58,7 @@ const reservedGameIds = new Set([
 export function requireGameOwner(
   userId: string | undefined,
   gameId: string,
-  record: { id: string; ownerId: string } | null | undefined,
+  record: { id: string; ownerId: string | null } | null | undefined,
 ): void {
   if (!userId) throw new Error('Authentication required');
   if (!/^[a-z][a-z0-9-]{0,46}[a-z0-9]$/.test(gameId) || reservedGameIds.has(gameId)) {

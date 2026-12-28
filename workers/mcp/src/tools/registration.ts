@@ -10,6 +10,7 @@ export interface Env extends GuardEnv {
   MCP_OBJECT: DurableObjectNamespace;
   GAME_REGISTRY: DurableObjectNamespace<GameRegistry>;
   GITHUB_TOKEN?: string;
+  MCP_READ_ONLY?: string;
   MCP_CREATOR_IDS?: string;
 }
 export interface McpProps extends Record<string, unknown> {
