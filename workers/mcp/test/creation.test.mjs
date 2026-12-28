@@ -258,3 +258,9 @@ test('lost create response is recoverable by marker, other repositories are unto
   assert.equal(foreign.state, 'failed');
   assert.equal(writes, 0);
 });
+
+test('replacement preserves dollar sequences in names', () => {
+  const files = renderCreationFiles(source, 'my-game', "$& $` $' $$", 'template-realtime');
+  assert.equal(files.LICENSE, "Copyright $& $` $' $$");
+  assert.equal(files['web/index.html'], '<title>$&amp; $` $&#39; $$</title>');
+});

@@ -1,4 +1,4 @@
-﻿import type { GameRecord } from '../game-registry.js';
+import type { GameRecord } from '../game-registry.js';
 import { requireCreator, requireWritePermission } from '../safety.js';
 import { renderScaffold, scaffoldFiles, type Template } from '../scaffold.js';
 

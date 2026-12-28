@@ -290,3 +290,14 @@ test('alarm observes read-only mode before contacting GitHub', async () => {
     globalThis.fetch = original;
   }
 });
+
+test('audit persists bounded paths and commit metadata', async () => {
+  const { store } = registry();
+  const paths = Array.from({ length: 25 }, (_, i) => `file-${i}`);
+  await store.addAudit('u', 'write_files', 'success', { gameId: 'new-game', paths, sha: 'abc' });
+  const row = (await store.listAudit('u'))[0];
+  assert.equal(row.gameId, 'new-game');
+  assert.equal(row.pathCount, 25);
+  assert.deepEqual(JSON.parse(row.paths), paths.slice(0, 20));
+  assert.equal(row.sha, 'abc');
+});

@@ -104,7 +104,9 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
               fetch,
               this.env.MCP_READ_ONLY,
             );
-          return input.dry_run ? work() : audited(registry, user, 'create_game', work);
+          return input.dry_run
+            ? work()
+            : audited(registry, user, 'create_game', work, { gameId: input.id });
         }),
     );
     this.server.registerTool(
@@ -137,15 +139,20 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
       },
       async ({ game_id, files }) =>
         result(() =>
-          audited(registry, this.props?.sub ?? '', 'write_files', async () =>
-            writeFiles(
-              registry,
-              await identity(),
-              game_id,
-              files,
-              this.env.MCP_READ_ONLY,
-              this.env.GITHUB_TOKEN,
-            ),
+          audited(
+            registry,
+            this.props?.sub ?? '',
+            'write_files',
+            async () =>
+              writeFiles(
+                registry,
+                await identity(),
+                game_id,
+                files,
+                this.env.MCP_READ_ONLY,
+                this.env.GITHUB_TOKEN,
+              ),
+            { gameId: game_id, paths: files.map((file) => file.path) },
           ),
         ),
     );
@@ -177,6 +184,7 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
                 this.env.MCP_READ_ONLY,
                 this.env.GITHUB_TOKEN,
               ),
+            { gameId: game_id, paths: [path] },
           ),
         ),
     );

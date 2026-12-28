@@ -68,13 +68,21 @@ export async function writeFiles(
     total += bytes.length;
     if (bytes.length > WRITE_FILE_LIMIT || total > WRITE_CALL_LIMIT)
       throw new Error('Write size limit exceeded');
-    let binary = '';
-    for (const byte of bytes) binary += String.fromCharCode(byte);
-    return { path: file.path, content: btoa(binary) };
+    return file;
   });
-  const changes = [];
-  for (const file of encoded)
-    changes.push({ path: file.path, content: await createBlob(game.repo, file.content, token) });
+  const changes: Array<{ path: string; content?: string; sha?: string | null }> = [];
+  for (let i = 0; i < encoded.length; i += 4) {
+    const batch = await Promise.all(
+      encoded
+        .slice(i, i + 4)
+        .map(async (file) =>
+          file.encoding === 'text'
+            ? { path: file.path, content: file.content }
+            : { path: file.path, sha: await createBlob(game.repo, file.content, token) },
+        ),
+    );
+    changes.push(...batch);
+  }
   return { sha: await commitFiles(game.repo, changes, token) };
 }
 
@@ -88,12 +96,12 @@ export async function deleteFile(
   readOnly?: string,
   token?: string,
 ) {
-  requireWritePermission(readOnly, confirm);
+  requireWritePermission(readOnly, dryRun || confirm);
   const game = await gameInfo(registry, id);
   requireGameOwner(userId, id, game);
   validateRepo(game.repo);
   validateWritePath(path);
   if (!(await listRepoFiles(game.repo, token)).includes(path)) throw new Error('File not found');
   if (dryRun) return { dryRun: true };
-  return { sha: await commitFiles(game.repo, [{ path, content: null }], token) };
+  return { sha: await commitFiles(game.repo, [{ path, sha: null }], token) };
 }

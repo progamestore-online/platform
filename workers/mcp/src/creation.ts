@@ -1,4 +1,4 @@
-﻿import { renderScaffold, scaffoldFiles, type Template } from './scaffold.js';
+import { renderScaffold, scaffoldFiles, type Template } from './scaffold.js';
 
 /** Render the fixed set of template files into the first game commit. */
 export function renderCreationFiles(
@@ -31,16 +31,16 @@ export function renderCreationFiles(
     .replaceAll('}', '&#125;');
   const app = source['web/src/App.tsx']
     .replaceAll("'APPNAME'", JSON.stringify(id))
-    .replaceAll('APPNAME', escaped);
+    .replaceAll('APPNAME', () => escaped);
   const files: Record<string, string | null> = {
     'package.json': `${JSON.stringify(root, null, 2)}\n`,
     'web/package.json': `${JSON.stringify(web, null, 2)}\n`,
-    'web/index.html': source['web/index.html'].replaceAll('APPNAME', escaped),
+    'web/index.html': source['web/index.html'].replaceAll('APPNAME', () => escaped),
     'web/src/App.tsx': app,
     'CLAUDE.md': source['CLAUDE.md']
       .replaceAll('APPNAME.progamestore.online', `${id}.progamestore.online`)
-      .replaceAll('APPNAME', name),
-    LICENSE: source.LICENSE.replaceAll('APPNAME', name),
+      .replaceAll('APPNAME', () => name),
+    LICENSE: source.LICENSE.replaceAll('APPNAME', () => name),
     '.github/workflows/ci.yml': null,
   };
   for (const [path, content] of Object.entries(scaffoldFiles))

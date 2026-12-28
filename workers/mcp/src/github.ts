@@ -107,7 +107,7 @@ export const WRITE_CALL_LIMIT = 512 * 1024;
 
 export async function commitFiles(
   repo: string,
-  changes: Array<{ path: string; content: string | null }>,
+  changes: Array<{ path: string; content?: string; sha?: string | null }>,
   token?: string,
 ): Promise<string> {
   validateRepo(repo);
@@ -119,14 +119,25 @@ export async function commitFiles(
     const commit = (await github(token, `repos/${repo}/git/commits/${parent}`)) as {
       tree: { sha: string };
     };
+    const existing = (await github(
+      token,
+      `repos/${repo}/git/trees/${commit.tree.sha}?recursive=1`,
+    )) as { truncated?: boolean; tree?: Array<{ path: string; mode: string; type: string }> };
+    if (existing.truncated || !Array.isArray(existing.tree))
+      throw new Error('GitHub tree unavailable or truncated');
     const tree = (await github(token, `repos/${repo}/git/trees`, 'POST', {
       base_tree: commit.tree.sha,
-      tree: changes.map(({ path, content }) => ({
-        path,
-        mode: '100644',
-        type: 'blob',
-        ...(content === null ? { sha: null } : { sha: content }),
-      })),
+      tree: changes.map(({ path, content, sha }) => {
+        const entry = existing.tree?.find((item) => item.path === path);
+        if (entry && (entry.type !== 'blob' || !['100644', '100755'].includes(entry.mode)))
+          throw new Error('Unsupported existing file mode');
+        return {
+          path,
+          mode: entry?.mode ?? '100644',
+          type: 'blob',
+          ...(content !== undefined ? { content } : { sha }),
+        };
+      }),
     })) as { sha: string };
     const next = (await github(token, `repos/${repo}/git/commits`, 'POST', {
       message: 'Update game files',

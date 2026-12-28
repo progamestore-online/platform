@@ -62,6 +62,8 @@ test('one commit updates multiple binary files and retries a moved branch', asyn
       return Response.json({ object: { sha: update ? 'new-head' : 'old-head' } });
     if (url.includes('/git/commits/') && options.method === 'GET')
       return Response.json({ tree: { sha: 'base' } });
+    if (url.includes('/git/trees/base?'))
+      return Response.json({ tree: [{ path: 'b', type: 'blob', mode: '100755' }] });
     if (url.endsWith('/git/trees')) return Response.json({ sha: 'tree' });
     if (url.endsWith('/git/commits')) return Response.json({ sha: 'commit' + update });
     if (url.includes('/git/refs/')) {
@@ -89,7 +91,13 @@ test('one commit updates multiple binary files and retries a moved branch', asyn
       bytes,
     );
     assert.equal(calls.filter((c) => c.url.endsWith('/git/trees')).length, 2);
-    assert.equal(calls.filter((c) => c.url.endsWith('/git/trees'))[1].body.tree.length, 2);
+    const entries = calls.filter((c) => c.url.endsWith('/git/trees'))[1].body.tree;
+    assert.equal(entries.length, 2);
+    assert.deepEqual(
+      entries.find((e) => e.path === 'b'),
+      { path: 'b', mode: '100755', type: 'blob', content: 'hello' },
+    );
+    assert.equal(calls.filter((c) => c.url.includes('/git/blobs')).length, 1);
     assert.deepEqual(
       calls.filter((c) => c.url.endsWith('/git/commits')).map((c) => c.body.parents),
       [['old-head'], ['new-head']],
@@ -114,7 +122,7 @@ test('dry run performs no writes and audit contains no supplied secrets', async 
   try {
     assert.deepEqual(
       await audited(store, 'u', 'delete_file dry_run', () =>
-        deleteFile(registry, 'u', 'owned', 'a', true, true, undefined, 'secret'),
+        deleteFile(registry, 'u', 'owned', 'a', true, false, undefined, 'secret'),
       ),
       { dryRun: true },
     );
@@ -128,4 +136,15 @@ test('dry run performs no writes and audit contains no supplied secrets', async 
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test('audit records bounded paths and commit without file contents', async () => {
+  const entries = [];
+  const store = { addAudit: async (...args) => entries.push(args) };
+  const paths = Array.from({ length: 25 }, (_, i) => `file-${i}`);
+  await audited(store, 'u', 'write_files', async () => ({ sha: 'commit' }), {
+    gameId: 'owned',
+    paths,
+  });
+  assert.deepEqual(entries[0][3], { gameId: 'owned', paths, sha: 'commit' });
 });

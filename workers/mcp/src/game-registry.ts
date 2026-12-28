@@ -58,6 +58,15 @@ export class GameRegistry extends DurableObject {
     ctx.storage.sql.exec(
       `CREATE TABLE IF NOT EXISTS mcp_audit (user_id TEXT NOT NULL, action TEXT NOT NULL, outcome TEXT NOT NULL, created_at TEXT NOT NULL)`,
     );
+    const columns = ctx.storage.sql
+      .exec<{ name: string }>('PRAGMA table_info(mcp_audit)')
+      .toArray();
+    for (const name of ['game_id', 'paths', 'path_count', 'commit_sha']) {
+      if (!columns.some((column) => column.name === name))
+        ctx.storage.sql.exec(
+          `ALTER TABLE mcp_audit ADD COLUMN ${name} ${name === 'path_count' ? 'INTEGER' : 'TEXT'}`,
+        );
+    }
   }
 
   /** Atomically reserve a new id or claim a failed reservation belonging to this owner. */
@@ -246,20 +255,29 @@ export class GameRegistry extends DurableObject {
     if (!rows.length) throw new Error('Unknown creation');
   }
 
-  async addAudit(userId: string, action: string, outcome: string): Promise<void> {
+  async addAudit(
+    userId: string,
+    action: string,
+    outcome: string,
+    details?: { gameId?: string; paths?: string[]; sha?: string },
+  ): Promise<void> {
     this.ctx.storage.sql.exec(
-      'INSERT INTO mcp_audit (user_id, action, outcome, created_at) VALUES (?, ?, ?, ?)',
+      'INSERT INTO mcp_audit (user_id, action, outcome, created_at, game_id, paths, path_count, commit_sha) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       userId,
       action,
       outcome,
       new Date().toISOString(),
+      details?.gameId ?? null,
+      details?.paths ? JSON.stringify(details.paths.slice(0, 20)) : null,
+      details?.paths?.length ?? null,
+      details?.sha ?? null,
     );
   }
 
   async listAudit(userId: string): Promise<Array<Record<string, string | null>>> {
     return this.ctx.storage.sql
       .exec<Record<string, string | null>>(
-        'SELECT action, outcome, created_at AS createdAt FROM mcp_audit WHERE user_id = ? ORDER BY rowid DESC LIMIT 100',
+        'SELECT action, outcome, created_at AS createdAt, game_id AS gameId, paths, path_count AS pathCount, commit_sha AS sha FROM mcp_audit WHERE user_id = ? ORDER BY rowid DESC LIMIT 100',
         userId,
       )
       .toArray();
