@@ -7,7 +7,8 @@ The ProGameStore platform monorepo. Three published npm packages (`@progamestore
 - **Vendored from FGS on 2026-05-20.** Mirrors `~/dev/stores/fgs/platform`'s shape: pnpm workspace, `packages/{games-sdk,pgs-cli,compliance}`, Biome lint, OIDC publish. Per the workspace-level `../CLAUDE.md` rule, divergences from FGS happen here, not as cross-store npm deps.
 - **No published versions yet.** All three packages sit at `0.1.0`. Nothing on npm under `@progamestore/*`.
 - **The CLI templates don't exist yet.** `pgs init` references `progamestore-online/template-turn-based` etc., but those repos haven't been created. `pgs init` will fail with a clone error until they exist.
-- **Storefront, admin, rooms — not in this repo.** Each gets its own repo when built (mirroring `freegamestore-online/{freegamestore,admin,auth,leaderboard}`).
+- **Storefront:** `sites/storefront` in this monorepo, imported from legacy revision `31f6f907c2b5fae85e67b3f1937c0e4e258aa281`.
+- **Admin, rooms:** Each gets its own repo when built (mirroring `freegamestore-online/{admin,auth,leaderboard}`).
 
 ## Dev
 
