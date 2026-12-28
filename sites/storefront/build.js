@@ -4,6 +4,8 @@ const https = require('https');
 const crypto = require('crypto');
 
 const ROOT = __dirname;
+// Preview inputs are deliberately offline and must not be used for deployment.
+const PREVIEW = process.env.FIXTURE === '1';
 // DIST and the registry path can be overridden via env vars so the test
 // suite in test/build.test.mjs can run a parallel build against a temp
 // registry without touching real outputs.
@@ -167,6 +169,7 @@ function writeCache(cache) {
 
 async function fetchAllHistories(games) {
   const cache = readCache();
+  if (PREVIEW) return games.map((game) => cache[game.repo] || { meta: null, commits: null });
   const histories = await Promise.all(
     games.map(async (game) => {
       const fresh = await fetchGameHistory(game.repo);
@@ -415,9 +418,9 @@ async function fetchCrossStoreRegistry() {
 console.log(`Fetching commit history for ${games.length} games (with disk cache fallback)...`);
 const [histories, auditMap, crossRegistry, manifests] = await Promise.all([
   fetchAllHistories(games),
-  fetchAuditSummary(),
-  fetchCrossStoreRegistry(),
-  Promise.all(games.map((g) => fetchManifest(g.appUrl))),
+  PREVIEW ? new Map() : fetchAuditSummary(),
+  PREVIEW ? { items: [], domain: 'freegamestore.online', path: 'apps' } : fetchCrossStoreRegistry(),
+  PREVIEW ? games.map(() => null) : Promise.all(games.map((g) => fetchManifest(g.appUrl))),
 ]);
 
 indexHtml = indexHtml.replace(
@@ -577,6 +580,20 @@ if (fs.existsSync(fixtureSrcDir)) {
   for (const f of fs.readdirSync(fixtureSrcDir)) {
     fs.copyFileSync(path.join(fixtureSrcDir, f), path.join(fixtureDestDir, f));
   }
+}
+
+if (PREVIEW) {
+  const markHtml = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) markHtml(file);
+      else if (entry.isFile() && entry.name.endsWith('.html')) {
+        fs.writeFileSync(file, '<!-- PREVIEW BUILD - not for production -->\n' + fs.readFileSync(file, 'utf8'));
+      }
+    }
+  };
+  markHtml(DIST);
+  fs.writeFileSync(path.join(DIST, 'PREVIEW-NOT-FOR-DEPLOYMENT.txt'), 'Offline fixture preview only. Do not deploy.\n');
 }
 
 console.log(`Built ${games.length} game cards into dist/index.html`);
