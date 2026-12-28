@@ -16,6 +16,7 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "lint": "biome check .",
+    "lint:design-system": "bash scripts/check-design-system.sh .",
     "format": "biome format --write ."
   },
   "devDependencies": {

@@ -19,10 +19,11 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 22
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r build
       - run: pnpm lint
+      - run: pnpm lint:design-system
       - run: pnpm -r typecheck
