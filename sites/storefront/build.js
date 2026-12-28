@@ -263,22 +263,14 @@ fs.mkdirSync(path.join(DIST, 'games'), { recursive: true });
 // Build game cards — compact letter-badge layout, Figma 2026
 const gameCards = games
   .map((game) => {
-    // Letter fallback on data-attribute; storefront.js binds the error handler.
-    const letter = escapeHtml((game.name || '?').trim().charAt(0).toUpperCase());
     const iconBg = escapeHtml(game.iconBg || '#9333ea');
-    return `        <div class="app-card compact" data-id="${escapeHtml(game.id)}" data-category="${escapeHtml(game.category)}" data-about="/games/${escapeHtml(game.id)}.html">
-          <div class="app-icon" data-letter="${letter}" style="background: ${iconBg};">
-            <img src="${escapeHtml(game.appUrl)}/apple-touch-icon.png" alt="" loading="lazy" />
-          </div>
-          <div class="app-body">
-            <span class="app-name">${escapeHtml(game.name)}</span>
-            <span class="app-meta">${escapeHtml(categoryLabel(game.category))}</span>
-          </div>
-          <a href="${escapeHtml(game.appUrl)}" target="_blank" rel="noopener" class="app-cta" aria-label="Play ${escapeHtml(game.name)}">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="6,4 20,12 6,20" /></svg>
-            <span class="cta-label">Play</span>
+    return `        <article class="game-card" data-category="${escapeHtml(game.category)}" data-search="${escapeHtml(`${game.name} ${game.category} ${game.description}`.toLowerCase())}">
+          <a class="game-card-info" href="/games/${escapeHtml(game.id)}.html">
+            <span class="game-icon" style="background: ${iconBg}" aria-hidden="true">${escapeHtml(game.name.charAt(0).toUpperCase())}</span>
+            <span class="game-card-copy"><span class="game-title">${escapeHtml(game.name)}</span><span class="game-category">${escapeHtml(categoryLabel(game.category))}</span><span class="game-description">${escapeHtml(game.description)}</span></span>
           </a>
-        </div>`;
+          <a href="${escapeHtml(game.appUrl)}" target="_blank" rel="noopener" class="play-link" aria-label="Play ${escapeHtml(game.name)} (opens in a new tab)">Play</a>
+        </article>`;
   })
   .join('\n\n');
 
@@ -472,7 +464,7 @@ async function fetchCrossStoreRegistry() {
       .replace(/\{\{NAME\}\}/g, escapeHtml(game.name))
       .replace(/\{\{NAME_LOWER\}\}/g, escapeHtml(game.name.toLowerCase()))
       .replace(/\{\{ID\}\}/g, escapeHtml(game.id))
-      .replace(/\{\{ICON\}\}/g, game.icon) // pre-validated HTML entity from registry
+      .replace(/\{\{ICON\}\}/g, escapeHtml(game.name.charAt(0).toUpperCase()))
       .replace(/\{\{ICON_BG\}\}/g, escapeHtml(game.iconBg))
       .replace(/\{\{CATEGORY_LABEL\}\}/g, escapeHtml(categoryLabel(game.category)))
       .replace(/\{\{DESCRIPTION\}\}/g, escapeHtml(game.description))
@@ -523,6 +515,8 @@ ${sitemapEntries.join('\n')}
 
   const filesToCopy = [
     'style.css',
+    'catalogue.css',
+    'catalogue.js',
     'search.js',
     'storefront.js',
     'theme.js',

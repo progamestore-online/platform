@@ -33,6 +33,14 @@ test('fixture build is offline and production refuses its output', () => {
   for (const file of htmlFiles(output)) {
     assert.match(fs.readFileSync(file, 'utf8'), /<script src="\/theme\.js"/, file);
   }
+  const index = fs.readFileSync(path.join(output, 'index.html'), 'utf8');
+  for (const id of ['chess', 'checkers', 'pong']) {
+    assert.match(index, new RegExp(`href="/games/${id}\\.html"`));
+    assert.match(index, new RegExp(`href="https://${id}\\.progamestore\\.online"`));
+  }
+  assert.match(index, /id="game-search"/);
+  assert.match(index, /id="search-empty"[^>]*hidden/);
+  assert.doesNotMatch(index, /\btrial\b|\$\d/i);
   const detail = fs.readFileSync(path.join(output, 'games', 'chess.html'), 'utf8');
   assert.match(detail, /^<!-- PREVIEW BUILD/);
   assert.doesNotMatch(detail, /"price"|\btrial\b/i);

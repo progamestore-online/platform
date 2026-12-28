@@ -1,0 +1,284 @@
+/* Catalogue layout shared by the listing and game details. */
+.skip-link {
+  position: absolute;
+  left: 1rem;
+  top: -5rem;
+  background: var(--panel);
+  color: var(--ink);
+  padding: 0.75rem;
+  z-index: 1000;
+}
+.skip-link:focus {
+  top: 1rem;
+}
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+.catalogue {
+  padding-top: 3rem;
+  padding-bottom: 5rem;
+  min-height: 60vh;
+}
+.catalogue-heading {
+  margin-bottom: 1.75rem;
+}
+.catalogue h1 {
+  font-size: clamp(2rem, 4vw, 2.75rem);
+  line-height: 1.15;
+  color: var(--ink-strong);
+  margin-bottom: 0.5rem;
+}
+.catalogue-heading p,
+.launch-note {
+  color: var(--muted);
+}
+.catalogue-search label {
+  display: block;
+  font-weight: 700;
+  margin-bottom: 0.4rem;
+}
+.catalogue-search input {
+  width: 100%;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.6rem;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+}
+.category-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 1rem 0;
+}
+.filter-btn {
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.45rem 1rem;
+  color: var(--ink);
+  background: var(--panel);
+  cursor: pointer;
+}
+.filter-btn.active {
+  color: white;
+  background: #7e22ce;
+  border-color: #7e22ce;
+}
+.result-count {
+  color: var(--muted);
+  font-size: 0.875rem;
+  margin: 1.25rem 0 0.75rem;
+}
+.catalogue-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+.game-card {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 1.25rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+}
+.game-card[hidden],
+.search-empty[hidden] {
+  display: none;
+}
+.game-card-info {
+  display: flex;
+  align-items: flex-start;
+  flex: 1;
+  min-width: 0;
+  gap: 1rem;
+  color: var(--ink);
+  text-decoration: none;
+}
+.game-card-info:hover {
+  text-decoration: none;
+}
+.game-icon {
+  display: grid;
+  place-items: center;
+  width: 3.5rem;
+  height: 3.5rem;
+  flex: none;
+  border-radius: 0.75rem;
+  font-size: 1.8rem;
+  color: #24113a;
+}
+.game-card-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.game-title {
+  font-weight: 800;
+  font-size: 1.1rem;
+  color: var(--ink-strong);
+}
+.game-category {
+  color: var(--accent);
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+.game-description {
+  font-size: 0.9rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.play-link {
+  flex: none;
+  display: inline-block;
+  border-radius: 0.5rem;
+  background: #7e22ce;
+  color: #fff;
+  font-weight: 700;
+  padding: 0.55rem 0.9rem;
+}
+.play-link:hover {
+  color: #fff;
+  text-decoration: underline;
+}
+.search-empty {
+  padding: 2rem 0;
+  color: var(--muted);
+}
+.detail {
+  max-width: 800px;
+}
+.back-link {
+  display: inline-block;
+  margin-bottom: 2rem;
+}
+.detail-heading {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  margin-bottom: 1.5rem;
+}
+.detail-description {
+  margin-bottom: 1.5rem;
+}
+.detail-play {
+  padding: 0.8rem 1.2rem;
+}
+.launch-note {
+  margin-top: 0.75rem;
+  font-size: 0.875rem;
+}
+@media (max-width: 700px) {
+  .catalogue {
+    padding-top: 2rem;
+  }
+  .catalogue-grid {
+    grid-template-columns: 1fr;
+  }
+  .game-card {
+    padding: 1rem;
+  }
+}
+@media (max-width: 400px) {
+  header .container {
+    flex-wrap: wrap;
+  }
+  header .family-brand {
+    font-size: 1rem;
+  }
+  header nav {
+    width: min(220px, 100%);
+  }
+  .game-card {
+    flex-wrap: wrap;
+  }
+  .game-card-info {
+    flex-basis: 100%;
+  }
+}
+@media (max-width: 400px) {
+  .catalogue-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .game-card {
+    min-width: 0;
+  }
+  .game-card-info {
+    flex-direction: column;
+  }
+}
+@media (max-width: 400px) {
+  footer .family-brand {
+    font-size: 1rem;
+  }
+  footer .footer-left {
+    min-width: 0;
+  }
+}
+@media (max-width: 600px) {
+  header nav {
+    visibility: hidden;
+  }
+  header nav.open {
+    visibility: visible;
+  }
+}
+/* PAS catalogue proportions: three desktop columns and compact mobile rows. */
+.catalogue h1 {
+  font-family: Manrope, sans-serif;
+  font-size: 1.55rem;
+}
+.catalogue-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.game-card {
+  flex-direction: column;
+  align-items: stretch;
+}
+.game-card .play-link {
+  text-align: center;
+}
+@media (max-width: 700px) {
+  .catalogue-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .game-card {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+  }
+  .game-card-info {
+    flex-basis: auto;
+    flex-direction: row;
+  }
+  .game-icon {
+    width: 2.75rem;
+    height: 2.75rem;
+    font-size: 1.4rem;
+  }
+  .game-description {
+    display: none;
+  }
+  .game-card .play-link {
+    padding: 0.5rem 0.75rem;
+  }
+}
+@media (max-width: 400px) {
+  .catalogue-grid {
+    container-type: inline-size;
+  }
+}
+@container (max-width: 230px) {
+  .game-card {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .game-card-info {
+    flex-direction: column;
+  }
+}
