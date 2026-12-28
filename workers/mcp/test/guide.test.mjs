@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readdir, readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import { sdkSourceHash } from '../src/tools/sdk-generated.ts';
+
+test('SDK reference matches the SDK source', async () => {
+  const dir = new URL('../../../packages/games-sdk/src/', import.meta.url);
+  const hash = createHash('sha256');
+  for (const name of (await readdir(dir)).sort()) {
+    hash.update(name);
+    hash.update(await readFile(new URL(name, dir)));
+  }
+  assert.equal(hash.digest('hex'), sdkSourceHash, 'Regenerate SDK reference from SDK declarations');
+});
+
+test('registered tools match issue 12', async () => {
+  const src = await readFile(new URL('../src/index.ts', import.meta.url), 'utf8');
+  const names = [...src.matchAll(/registerTool\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1]).sort();
+  assert.deepEqual(
+    names,
+    [
+      'whoami',
+      'list_templates',
+      'create_game',
+      'creation_status',
+      'list_files',
+      'read_file',
+      'search_files',
+      'write_files',
+      'delete_file',
+      'deploy_status',
+      'publish_game',
+      'game_info',
+      'list_games',
+      'platform_guide',
+      'sdk_reference',
+      'mcp_audit_log',
+    ].sort(),
+  );
+});

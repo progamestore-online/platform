@@ -13,6 +13,7 @@ import { audited } from './tools/audit.js';
 import { gameInfo, listGames, templates } from './tools/catalog.js';
 import { createGame } from './tools/create-game.js';
 import { deleteFile, listFiles, readFile, searchFiles, writeFiles } from './tools/game-files.js';
+import { platformGuide, sdkReference } from './tools/guide.js';
 import type { Env, McpProps } from './tools/registration.js';
 import { deployStatus, publishGame } from './tools/release.js';
 import { toolResult as result } from './tools/result.js';
@@ -28,6 +29,16 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
   async init(): Promise<void> {
     const registry = this.env.GAME_REGISTRY.get(this.env.GAME_REGISTRY.idFromName('games'));
     const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: true };
+    this.server.registerTool(
+      'platform_guide',
+      { description: 'Guide to building a PGS game and rooms.', inputSchema: {}, annotations },
+      async () => result(async () => platformGuide),
+    );
+    this.server.registerTool(
+      'sdk_reference',
+      { description: 'Current @progamestore/games SDK reference.', inputSchema: {}, annotations },
+      async () => result(async () => sdkReference),
+    );
     this.server.registerTool(
       'list_templates',
       { description: 'List available game templates.', inputSchema: {}, annotations },

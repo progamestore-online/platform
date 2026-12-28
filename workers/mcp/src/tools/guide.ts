@@ -1,0 +1,12 @@
+import { sdkReference } from './sdk-generated.js';
+
+export const platformGuide = `Build a ProGameStore game
+
+1. Call whoami to check your identity and creation permission, then list_templates and select a template.
+2. Call create_game with dry_run to inspect the plan; call again with confirm to start. Poll creation_status for progress and the first release.
+3. Use list_files, read_file and search_files to inspect the game. Use write_files to commit changes together; preview delete_file with dry_run before confirming. Changes to main trigger the game repository release.
+4. Check deploy_status for the latest commit, release and live address. When the latest release is live, the owner can preview publish_game and confirm it. The store does not list the game yet.
+5. Use game_info, list_games and mcp_audit_log to inspect games and your writes.
+
+Rooms: each game Worker serves its static site and owns its room Durable Objects. Use the SDK useRooms hook to create a room and connect by room ID. The game's server defines and validates the message protocol and authoritative state. The hook drops sends when disconnected; handle connection status and reconnection in the game. Consult sdk_reference for the current API.`;
+export { sdkReference };
