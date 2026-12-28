@@ -55,6 +55,13 @@ export interface UseRoomsResult<TClient extends RoomMessage> {
   /** Current connection status. */
   status: RoomStatus;
 
+  /** Whether a reconnect is pending or in progress. */
+  reconnecting: boolean;
+  /** Number of reconnect attempts since the last successful connection. */
+  reconnectAttempt: number;
+  /** Retry a closed connection manually. */
+  retry: () => void;
+
   /**
    * Send a message to the room. JSON-encoded and pushed to the server.
    * Messages sent while the socket isn't open are dropped — the hook
@@ -90,6 +97,9 @@ export function useRooms<
 >(opts: UseRoomsOptions<TServer>): UseRoomsResult<TClient> {
   const { gameId, roomId, baseUrl, onMessage, onStatusChange } = opts;
   const [status, setStatus] = useState<RoomStatus>('idle');
+  const [reconnecting, setReconnecting] = useState(false);
+  const [reconnectAttempt, setReconnectAttempt] = useState(0);
+  const retryRef = useRef<() => void>(() => {});
   const wsRef = useRef<WebSocket | null>(null);
   // Refs so the connect-effect doesn't re-fire when these change.
   const onMessageRef = useRef(onMessage);
@@ -105,50 +115,102 @@ export function useRooms<
   // (Re)connect when roomId changes.
   useEffect(() => {
     if (roomId === null) {
+      setReconnecting(false);
+      setReconnectAttempt(0);
       setStatusAndNotify('idle');
       return;
     }
 
-    setStatusAndNotify('connecting');
-    // Build wss:// URL from the page's origin (or the override baseUrl).
     const base = baseUrl ?? (typeof window !== 'undefined' ? window.location.origin : '');
     const wsUrl =
       base.replace(/^http/, 'ws').replace(/\/$/, '') +
       `/api/rooms/${encodeURIComponent(roomId)}/ws`;
+    let active = true;
+    let attempt = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const maxAttempts = 8;
 
-    const ws = new WebSocket(wsUrl);
-    wsRef.current = ws;
-    let closedCleanly = false;
-
-    ws.addEventListener('open', () => {
-      setStatusAndNotify('connected');
-    });
-    ws.addEventListener('message', (e) => {
-      let parsed: TServer;
-      try {
-        parsed = JSON.parse(e.data) as TServer;
-      } catch {
-        // Non-JSON message — ignore. The protocol contract is JSON.
-        return;
+    const clearTimer = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = undefined;
+    };
+    const connect = () => {
+      if (!active) return;
+      clearTimer();
+      setStatusAndNotify('connecting');
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+      const current = () => active && wsRef.current === ws;
+      ws.addEventListener('open', () => {
+        if (!current()) return;
+        attempt = 0;
+        setReconnectAttempt(0);
+        setReconnecting(false);
+        setStatusAndNotify('connected');
+      });
+      ws.addEventListener('message', (e) => {
+        if (!current()) return;
+        let parsed: TServer;
+        try {
+          parsed = JSON.parse(e.data) as TServer;
+        } catch {
+          return;
+        }
+        onMessageRef.current?.(parsed);
+      });
+      ws.addEventListener('close', () => {
+        if (!current()) return;
+        wsRef.current = null;
+        if (attempt >= maxAttempts) {
+          setReconnecting(false);
+          setStatusAndNotify('closed');
+          return;
+        }
+        attempt += 1;
+        setReconnectAttempt(attempt);
+        setReconnecting(true);
+        setStatusAndNotify('closed');
+        const delay = Math.min(30_000, 1000 * 2 ** (attempt - 1));
+        timer = setTimeout(connect, Math.min(30_000, delay + Math.random() * 250));
+      });
+      ws.addEventListener('error', () => {
+        if (current()) setStatusAndNotify('error');
+      });
+    };
+    const retry = () => {
+      if (!active || wsRef.current) return;
+      attempt = 0;
+      setReconnectAttempt(0);
+      setReconnecting(true);
+      connect();
+    };
+    const wake = () => {
+      if (
+        timer !== undefined &&
+        (typeof document === 'undefined' || document.visibilityState === 'visible')
+      ) {
+        connect();
       }
-      onMessageRef.current?.(parsed);
-    });
-    ws.addEventListener('close', () => {
-      if (!closedCleanly) setStatusAndNotify('closed');
-    });
-    ws.addEventListener('error', () => {
-      setStatusAndNotify('error');
-    });
+    };
+    retryRef.current = retry;
+    if (typeof window !== 'undefined') window.addEventListener('online', wake);
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', wake);
+    setReconnecting(false);
+    setReconnectAttempt(0);
+    connect();
 
     return () => {
-      closedCleanly = true;
+      active = false;
+      clearTimer();
+      retryRef.current = () => {};
+      if (typeof window !== 'undefined') window.removeEventListener('online', wake);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', wake);
+      const ws = wsRef.current;
       wsRef.current = null;
-      // 1000 = normal closure. No reconnect — the next mount or roomId
-      // change will create a fresh socket.
       try {
-        ws.close(1000);
+        ws?.close(1000);
       } catch {
-        // Worth a console hint? No — socket may already be closed.
+        // The socket may already be closed.
       }
     };
     // gameId is intentionally not in deps — the URL doesn't reference
@@ -181,5 +243,7 @@ export function useRooms<
     return id;
   }, [baseUrl]);
 
-  return { status, send, create };
+  const retry = useCallback(() => retryRef.current(), []);
+
+  return { status, reconnecting, reconnectAttempt, retry, send, create };
 }

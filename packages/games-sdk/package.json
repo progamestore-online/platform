@@ -1,7 +1,7 @@
 {
   "name": "@progamestore/games",
   "version": "0.2.2",
-  "description": "Shared React UI primitives for games on ProGameStore — GameShell, GameTopbar, useRooms, etc. Brand-consistent, scroll-free, multiplayer-ready.",
+  "description": "Shared React UI primitives for games on ProGameStore \u2014 GameShell, GameTopbar, useRooms, etc. Brand-consistent, scroll-free, multiplayer-ready.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -41,15 +41,19 @@
   },
   "scripts": {
     "build": "tsc",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
   },
   "peerDependencies": {
     "react": "^19.0.0"
   },
   "devDependencies": {
     "@types/react": "^19.2.14",
+    "@types/react-test-renderer": "^19.3.1",
     "react": "^19.2.5",
-    "typescript": "^5.7.0"
+    "react-test-renderer": "^19.2.6",
+    "typescript": "^5.7.0",
+    "vitest": "^5.1.2"
   },
   "sideEffects": false
 }
