@@ -26,4 +26,5 @@ jobs:
       - run: pnpm -r build
       - run: pnpm lint
       - run: pnpm lint:design-system
+      - run: node --test scripts/workflow-schedules.test.mjs
       - run: pnpm -r typecheck

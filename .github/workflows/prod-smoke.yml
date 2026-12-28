@@ -1,6 +1,6 @@
 name: Prod smoke
 
-# Runs every 30 minutes + on demand. Hits live endpoints to verify
+# Runs daily at 04:23 UTC + on demand. Hits live endpoints to verify
 # core PGS services are up.
 #
 # This workflow is mostly aspirational — at the time the platform repo
@@ -11,7 +11,7 @@ name: Prod smoke
 
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '23 4 * * *'
   workflow_dispatch:
 
 permissions: {}
