@@ -154,3 +154,146 @@ export async function createBlob(repo: string, content: string, token?: string):
   })) as { sha: string };
   return blob.sha;
 }
+
+export interface GithubRepository {
+  id: number;
+  fullName: string;
+  description: string | null;
+}
+
+/** Read repository identity; a 404 is not treated as proof of absence. */
+export async function readGithubRepository(
+  repo: string,
+  token?: string,
+): Promise<GithubRepository> {
+  validateRepo(repo);
+  const data = (await github(token, `repos/${repo}`)) as {
+    id?: unknown;
+    full_name?: unknown;
+    description?: unknown;
+  };
+  if (
+    !Number.isSafeInteger(data?.id) ||
+    (data.id as number) <= 0 ||
+    typeof data.full_name !== 'string' ||
+    data.full_name.toLowerCase() !== repo.toLowerCase() ||
+    (typeof data.description !== 'string' && data.description !== null)
+  )
+    throw new Error('Invalid GitHub repository response');
+  return { id: data.id as number, fullName: data.full_name, description: data.description };
+}
+
+/** Create only after a complete organization listing shows the target is absent. */
+export async function createRepositoryFromTemplate(
+  gameId: string,
+  template: string,
+  creationId: string,
+  token?: string,
+): Promise<GithubRepository> {
+  const repo = `progamestore-online/${gameId}`;
+  validateRepo(repo);
+  if (!/^[a-z][a-z0-9-]{0,46}[a-z0-9]$/.test(gameId)) throw new Error('Invalid game ID');
+  if (!['template-realtime', 'template-turn-based', 'template-3d-persistent'].includes(template))
+    throw new Error('Unknown template');
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(creationId))
+    throw new Error('Invalid creation ID');
+  for (let page = 1; ; page++) {
+    const repos = await github(
+      token,
+      `orgs/progamestore-online/repos?type=all&per_page=100&page=${page}`,
+    );
+    if (!Array.isArray(repos) || repos.some((entry) => !entry || typeof entry.name !== 'string'))
+      throw new Error('Unable to check GitHub repositories');
+    if (repos.some((entry) => entry.name.toLowerCase() === gameId))
+      throw new Error('Repository already exists');
+    if (repos.length < 100) break;
+    if (page >= 100) throw new Error('Unable to check GitHub repositories');
+  }
+  const data = (await github(token, `repos/progamestore-online/${template}/generate`, 'POST', {
+    owner: 'progamestore-online',
+    name: gameId,
+    description: `PGS creation ${creationId}`,
+    private: false,
+    include_all_branches: false,
+  })) as { id?: unknown; full_name?: unknown; description?: unknown };
+  if (
+    !Number.isSafeInteger(data?.id) ||
+    (data.id as number) <= 0 ||
+    typeof data.full_name !== 'string' ||
+    data.full_name.toLowerCase() !== repo ||
+    data.description !== `PGS creation ${creationId}`
+  )
+    throw new Error('Invalid GitHub repository creation response');
+  return { id: data.id as number, fullName: data.full_name, description: data.description };
+}
+
+/** Create one commit of text files and deletions, checking repository identity before every write. */
+export async function commitCreationFiles(
+  repo: string,
+  repoId: number,
+  changes: Array<{ path: string; content: string | null }>,
+  token?: string,
+): Promise<string> {
+  validateRepo(repo);
+  if (!Number.isSafeInteger(repoId) || repoId <= 0) throw new Error('Invalid GitHub repository ID');
+  if (!changes.length) throw new Error('No files supplied');
+  const paths = new Set<string>();
+  for (const change of changes) {
+    validatePath(change.path);
+    if (paths.has(change.path)) throw new Error('Duplicate repository path');
+    paths.add(change.path);
+  }
+  const write = async (path: string, method: string, body: unknown): Promise<unknown> => {
+    const current = await readGithubRepository(repo, token);
+    if (current.id !== repoId) throw new Error('GitHub repository identity changed');
+    return github(token, path, method, body);
+  };
+  const entries: Array<{ path: string; mode: string; type: string; sha: string | null }> = [];
+  for (const change of changes) {
+    if (change.content === null) {
+      entries.push({ path: change.path, mode: '100644', type: 'blob', sha: null });
+      continue;
+    }
+    const bytes = new TextEncoder().encode(change.content);
+    let binary = '';
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    const blob = (await write(`repos/${repo}/git/blobs`, 'POST', {
+      content: btoa(binary),
+      encoding: 'base64',
+    })) as { sha?: unknown };
+    if (typeof blob?.sha !== 'string' || !blob.sha) throw new Error('Invalid GitHub blob response');
+    entries.push({ path: change.path, mode: '100644', type: 'blob', sha: blob.sha });
+  }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const ref = (await github(token, `repos/${repo}/git/ref/heads/main`)) as {
+      object?: { sha?: unknown };
+    };
+    const parent = ref?.object?.sha;
+    if (typeof parent !== 'string' || !parent) throw new Error('Invalid GitHub ref response');
+    const base = (await github(token, `repos/${repo}/git/commits/${parent}`)) as {
+      tree?: { sha?: unknown };
+    };
+    if (typeof base?.tree?.sha !== 'string' || !base.tree.sha)
+      throw new Error('Invalid GitHub commit response');
+    const tree = (await write(`repos/${repo}/git/trees`, 'POST', {
+      base_tree: base.tree.sha,
+      tree: entries,
+    })) as { sha?: unknown };
+    if (typeof tree?.sha !== 'string' || !tree.sha) throw new Error('Invalid GitHub tree response');
+    const commit = (await write(`repos/${repo}/git/commits`, 'POST', {
+      message: 'Initialize game',
+      tree: tree.sha,
+      parents: [parent],
+    })) as { sha?: unknown };
+    if (typeof commit?.sha !== 'string' || !commit.sha)
+      throw new Error('Invalid GitHub commit response');
+    try {
+      await write(`repos/${repo}/git/refs/heads/main`, 'PATCH', { sha: commit.sha, force: false });
+      return commit.sha;
+    } catch (error) {
+      if (!(error instanceof Error) || !/\((409|422)\)/.test(error.message) || attempt === 2)
+        throw error;
+    }
+  }
+  throw new Error('Unable to update main');
+}
