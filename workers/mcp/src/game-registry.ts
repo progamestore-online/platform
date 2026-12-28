@@ -161,10 +161,8 @@ export class GameRegistry extends DurableObject {
           const source: Record<string, string> = {};
           for (const path of required) {
             const file = await readRepoFile(repo, path, env.GITHUB_TOKEN);
-            const binary = atob(file.content);
-            source[path] = new TextDecoder('utf-8', { fatal: true }).decode(
-              Uint8Array.from(binary, (c) => c.charCodeAt(0)),
-            );
+            if (file.encoding !== 'utf-8') throw new Error('Template file is not UTF-8 text');
+            source[path] = file.content;
           }
           const rendered = renderCreationFiles(
             source,

@@ -62,10 +62,11 @@ export async function readRepoFile(
   repo: string,
   path: string,
   token?: string,
-): Promise<{ encoding: 'base64'; content: string; size: number; sizeLimit: number }> {
+  knownFiles?: string[],
+): Promise<{ encoding: 'base64' | 'utf-8'; content: string; size: number; sizeLimit: number }> {
   validateRepo(repo);
   validatePath(path);
-  const files = await listRepoFiles(repo, token);
+  const files = knownFiles ?? (await listRepoFiles(repo, token));
   if (!files.includes(path)) throw new Error('File not found');
   const data = (await github(
     token,
@@ -94,6 +95,14 @@ export async function readRepoFile(
     throw new Error('Invalid GitHub file content');
   }
   if (decoded.length !== data.size) throw new Error('Invalid GitHub file size');
+  try {
+    const bytes = Uint8Array.from(decoded, (char) => char.charCodeAt(0));
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (!text.includes('\0'))
+      return { encoding: 'utf-8', content: text, size: data.size, sizeLimit: MAX_FILE_SIZE };
+  } catch {
+    // Binary content remains base64.
+  }
   return { encoding: 'base64', content, size: data.size, sizeLimit: MAX_FILE_SIZE };
 }
 

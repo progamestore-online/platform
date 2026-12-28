@@ -89,12 +89,43 @@ test('binary content round trips, search filters paths, and GitHub errors become
     const file = await readFile(registry, 'chess', 'assets/icon.bin', 'token');
     assert.deepEqual(Buffer.from(file.content, 'base64'), bytes);
     assert.equal(file.sizeLimit, 1024 * 1024);
-    assert.deepEqual(await searchFiles(registry, 'chess', 'ICON', 'token'), ['assets/icon.bin']);
+    assert.deepEqual((await searchFiles(registry, 'chess', 'ICON', 'token')).pathMatches, [
+      'assets/icon.bin',
+    ]);
     await assert.rejects(readFile(registry, 'chess', 'link', 'token'), /not found/);
     globalThis.fetch = async () => new Response('', { status: 403 });
     const result = await toolResult(() => listFiles(registry, 'chess', 'token'));
     assert.equal(result.isError, true);
     assert.match(result.content[0].text, /403/);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('text reads and bounded content searches report lines and limits', async () => {
+  const original = globalThis.fetch;
+  const text = 'first\nneedle here\n';
+  globalThis.fetch = async (url) =>
+    url.includes('/git/trees/')
+      ? Response.json({
+          tree: Array.from({ length: 51 }, (_, i) => ({
+            path: `file${i}.txt`,
+            type: 'blob',
+            mode: '100644',
+          })),
+        })
+      : Response.json({
+          type: 'file',
+          encoding: 'base64',
+          size: Buffer.byteLength(text),
+          content: Buffer.from(text).toString('base64'),
+        });
+  try {
+    assert.equal((await readFile(registry, 'chess', 'file0.txt', 'token')).content, text);
+    assert.equal((await readFile(registry, 'chess', 'file0.txt', 'token')).encoding, 'utf-8');
+    const found = await searchFiles(registry, 'chess', 'needle', 'token');
+    assert.deepEqual(found.matches[0], { path: 'file0.txt', lineNumber: 2, line: 'needle here' });
+    assert.equal(found.fileLimitReached, true);
   } finally {
     globalThis.fetch = original;
   }

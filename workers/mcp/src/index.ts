@@ -64,7 +64,7 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
     this.server.registerTool(
       'read_file',
       {
-        description: 'Read a game file as base64, up to 1 MiB.',
+        description: 'Read a game file as UTF-8 text or base64 for binary, up to 1 MiB.',
         inputSchema: { game_id: z.string(), path: z.string() },
         annotations,
       },
@@ -74,7 +74,8 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
     this.server.registerTool(
       'search_files',
       {
-        description: 'Search game repository file paths.',
+        description:
+          'Search file paths and text contents (first 50 files, up to 100 content matches).',
         inputSchema: { game_id: z.string(), query: z.string() },
         annotations,
       },

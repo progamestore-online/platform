@@ -27,16 +27,39 @@ export async function readFile(registry: Registry, id: string, path: string, tok
   return readRepoFile(await gameRepo(registry, id), path, token);
 }
 
-export async function searchFiles(
-  registry: Registry,
-  id: string,
-  query: string,
-  token?: string,
-): Promise<string[]> {
+export async function searchFiles(registry: Registry, id: string, query: string, token?: string) {
   if (!query) throw new Error('Search query is required');
-  return (await listFiles(registry, id, token)).filter((path) =>
-    path.toLowerCase().includes(query.toLowerCase()),
-  );
+  const repo = await gameRepo(registry, id);
+  const paths = await listRepoFiles(repo, token);
+  const needle = query.toLowerCase();
+  const pathMatches = paths.filter((path) => path.toLowerCase().includes(needle));
+  const matches: Array<{ path: string; lineNumber: number; line: string }> = [];
+  const fileLimit = 50;
+  const matchLimit = 100;
+  let matchLimitReached = false;
+  for (const path of paths.slice(0, fileLimit)) {
+    const file = await readRepoFile(repo, path, token, paths);
+    if (file.encoding !== 'utf-8') continue;
+    const lines = file.content.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].toLowerCase().includes(needle)) {
+        if (matches.length === matchLimit) {
+          matchLimitReached = true;
+          break;
+        }
+        matches.push({ path, lineNumber: i + 1, line: lines[i] });
+      }
+    }
+    if (matchLimitReached) break;
+  }
+  return {
+    pathMatches,
+    matches,
+    fileLimit,
+    matchLimit,
+    fileLimitReached: paths.length > fileLimit,
+    matchLimitReached,
+  };
 }
 
 export async function writeFiles(
