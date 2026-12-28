@@ -1,5 +1,13 @@
 const fs = require('node:fs');
 
+function hasInvalidControl(value) {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 31 || code === 127) return true;
+  }
+  return false;
+}
+
 // The cache path must persist between deployments; a transient CI directory is insufficient.
 async function loadInventory(baseline, { url, cachePath, fetcher = fetch } = {}) {
   if (!url) return baseline;
@@ -20,17 +28,17 @@ async function loadInventory(baseline, { url, cachePath, fetcher = fetch } = {})
           typeof g.name !== 'string' ||
           !g.name.trim() ||
           g.name.length > 80 ||
-          /[\x00-\x1f\x7f]/.test(g.name) ||
+          hasInvalidControl(g.name) ||
           (g.description != null &&
             (typeof g.description !== 'string' ||
               !g.description.trim() ||
               g.description.length > 500 ||
-              /[\x00-\x1f\x7f]/.test(g.description))) ||
+              hasInvalidControl(g.description))) ||
           (g.category != null &&
             (typeof g.category !== 'string' ||
               !g.category.trim() ||
               g.category.length > 80 ||
-              /[\x00-\x1f\x7f]/.test(g.category))) ||
+              hasInvalidControl(g.category))) ||
           seen.has(g.id)
         )
           throw new Error('Invalid inventory game');
