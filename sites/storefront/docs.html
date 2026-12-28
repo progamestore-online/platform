@@ -42,144 +42,55 @@
     <div class="page-content">
 
       <h2>Quick Start</h2>
-      <pre><code>npm i @progamestore/games</code></pre>
-      <pre><code>import { GameShell, GameTopbar } from '@progamestore/games'
+      <pre><code>npm install @progamestore/games react@^19
+npm install -D @types/react@^19</code></pre>
+      <p>The following example uses the published SDK. Sound hooks must run in a child of <code>GameShell</code>.</p>
+      <pre><code>import { GameShell, GameTopbar, GameAuth, GameButton, useAuth,
+  useRooms, useSound, useGameSounds, useLeaderboard, Leaderboard } from '@progamestore/games'
 
+function Game() {
+  const { user, loading: authLoading, signIn, signOut } = useAuth()
+  const { status, send, create } = useRooms({ gameId: 'chess', roomId: null })
+  const { muted, toggle } = useSound()
+  const { playMove } = useGameSounds()
+  const { topScores, recentScores, loading, submitScore, refresh } = useLeaderboard('chess')
+  return &lt;div&gt;
+    &lt;p&gt;{authLoading ? 'Loading' : user?.name ?? 'Guest'} ? {status}&lt;/p&gt;
+    &lt;GameButton onClick={() =&gt; { playMove(); send({ type: 'move' }) }}&gt;Move&lt;/GameButton&gt;
+    &lt;button onClick={() =&gt; void create()}&gt;Create room&lt;/button&gt;
+    &lt;button onClick={toggle}&gt;{muted ? 'Unmute' : 'Mute'}&lt;/button&gt;
+    &lt;button onClick={user ? signOut : signIn}&gt;Sign in or out&lt;/button&gt;
+    &lt;button onClick={() =&gt; void submitScore(42)}&gt;Submit score&lt;/button&gt;
+    &lt;button onClick={refresh}&gt;Refresh&lt;/button&gt;
+    &lt;Leaderboard topScores={topScores} recentScores={recentScores} loading={loading} /&gt;
+  &lt;/div&gt;
+}
 export default function App() {
-  return (
-    &lt;GameShell topbar={&lt;GameTopbar title="My Game" score={0} /&gt;}&gt;
-      {/* your game canvas */}
-    &lt;/GameShell&gt;
-  )
+  return &lt;GameShell topbar={&lt;GameTopbar title="Chess" score={0} actions={&lt;GameAuth /&gt;} /&gt;}&gt;
+    &lt;Game /&gt;
+  &lt;/GameShell&gt;
 }</code></pre>
-
-      <h2>GameShell</h2>
-      <p>Root layout wrapper. Locks the viewport to <code>100svh</code>, prevents document scroll, disables text selection. Every game wraps its content in this.</p>
-      <pre><code>&lt;GameShell topbar={&lt;GameTopbar title="Chess" score={0} /&gt;}&gt;
-  &lt;ChessBoard /&gt;
-&lt;/GameShell&gt;</code></pre>
-      <table>
-        <thead><tr><th>Prop</th><th>Type</th><th>Description</th></tr></thead>
-        <tbody>
-          <tr><td><code>topbar</code></td><td><code>ReactNode?</code></td><td>Topbar element (typically GameTopbar)</td></tr>
-          <tr><td><code>children</code></td><td><code>ReactNode</code></td><td>Game content, fills remaining viewport</td></tr>
-        </tbody>
-      </table>
-
-      <h2>GameTopbar</h2>
-      <p>Standard topbar for all games. Same font, padding, and colors everywhere.</p>
-      <pre><code>&lt;GameTopbar title="Chess" stats={[
-  { label: 'Score', value: 1200, accent: true },
-  { label: 'Time', value: '3:42' }
-]} /&gt;</code></pre>
-      <table>
-        <thead><tr><th>Prop</th><th>Type</th><th>Description</th></tr></thead>
-        <tbody>
-          <tr><td><code>title</code></td><td><code>string</code></td><td>Game name (required)</td></tr>
-          <tr><td><code>score</code></td><td><code>number?</code></td><td>Simple score display</td></tr>
-          <tr><td><code>stats</code></td><td><code>GameTopbarStat[]?</code></td><td>Custom stat chips</td></tr>
-        </tbody>
-      </table>
-
-      <h2>GameAuth</h2>
-      <p>Platform-level sign-in button. Handles GitHub OAuth, displays avatar when signed in.</p>
-      <pre><code>&lt;GameAuth /&gt;</code></pre>
-
+      <h2>GameShell and GameTopbar</h2>
+      <p><code>GameShell</code> takes required <code>children</code> and optional <code>topbar</code>, fills the viewport with <code>100svh</code>, and provides sound state. <code>GameTopbar</code> accepts optional <code>title</code>, <code>score</code>, <code>stats</code>, <code>actions</code>, <code>rules</code>, <code>onPlayPause</code>, <code>paused</code>, and <code>onRestart</code>. Each <code>GameTopbarStat</code> has a label, ReactNode value and optional accent; a nonempty stats array replaces the score display.</p>
+      <h2>GameAuth and useAuth()</h2>
+      <p><code>GameAuth</code> is a sign-in and avatar control for the topbar actions slot. It directs users to PGS sign-in, which currently redirects to Google sign-in. <code>useAuth()</code> returns <code>user: User | null</code>, <code>loading</code>, <code>signIn()</code>, and <code>signOut()</code>. A <code>User</code> has string fields <code>id</code>, <code>name</code>, and <code>avatar</code>.</p>
       <h2>GameButton</h2>
-      <p>Styled button matching the platform design system.</p>
-      <pre><code>&lt;GameButton variant="primary" size="lg" onClick={startGame}&gt;
-  Play
-&lt;/GameButton&gt;</code></pre>
-      <table>
-        <thead><tr><th>Prop</th><th>Type</th><th>Options</th></tr></thead>
-        <tbody>
-          <tr><td><code>variant</code></td><td><code>GameButtonVariant</code></td><td><code>'primary' | 'secondary' | 'ghost' | 'danger'</code></td></tr>
-          <tr><td><code>size</code></td><td><code>GameButtonSize</code></td><td><code>'sm' | 'md' | 'lg'</code></td></tr>
-        </tbody>
-      </table>
-
+      <p><code>GameButton</code> requires children and accepts <code>variant</code> (<code>primary</code>, <code>secondary</code>, or <code>ghost</code>; default primary), <code>size</code> (<code>sm</code>, <code>md</code>, or <code>lg</code>; default md), <code>onClick</code>, <code>disabled</code>, and <code>block</code>.</p>
       <h2>useRooms()</h2>
-      <p>Real-time multiplayer via Cloudflare Durable Objects. The headline Pro feature.</p>
-      <pre><code>import { useRooms } from '@progamestore/games'
-
-function MultiplayerGame() {
-  const { status, send, messages, peers } = useRooms({
-    gameId: 'chess',
-    roomId: 'lobby-1',
-    onMessage: (msg) =&gt; handleMove(msg),
-  })
-
-  return (
-    &lt;div&gt;
-      &lt;p&gt;Status: {status}&lt;/p&gt;
-      &lt;p&gt;Players: {peers.length}&lt;/p&gt;
-      &lt;button onClick={() =&gt; send({ type: 'move', data: { from: 'e2', to: 'e4' } })}&gt;
-        Move
-      &lt;/button&gt;
-    &lt;/div&gt;
-  )
-}</code></pre>
-      <table>
-        <thead><tr><th>Option</th><th>Type</th><th>Description</th></tr></thead>
-        <tbody>
-          <tr><td><code>gameId</code></td><td><code>string</code></td><td>Your game's ID</td></tr>
-          <tr><td><code>roomId</code></td><td><code>string</code></td><td>Room to join (or create)</td></tr>
-          <tr><td><code>onMessage</code></td><td><code>(msg: RoomMessage) =&gt; void</code></td><td>Callback for incoming messages</td></tr>
-        </tbody>
-      </table>
-      <table>
-        <thead><tr><th>Return</th><th>Type</th><th>Description</th></tr></thead>
-        <tbody>
-          <tr><td><code>status</code></td><td><code>RoomStatus</code></td><td><code>'connecting' | 'open' | 'closed' | 'error'</code></td></tr>
-          <tr><td><code>send</code></td><td><code>(msg) =&gt; void</code></td><td>Send a message to all peers</td></tr>
-          <tr><td><code>messages</code></td><td><code>RoomMessage[]</code></td><td>Message history</td></tr>
-          <tr><td><code>peers</code></td><td><code>string[]</code></td><td>Connected peer IDs</td></tr>
-        </tbody>
-      </table>
-
-      <h2>useAuth()</h2>
-      <p>Platform-level authentication hook.</p>
-      <pre><code>const { user, signIn, signOut } = useAuth()
-// user: { login: string, avatar_url: string } | null</code></pre>
-
-      <h2>useLeaderboard()</h2>
-      <p>Persistent D1 leaderboard for your game.</p>
-      <pre><code>const { entries, submit, loading } = useLeaderboard('chess')
-// entries: LeaderboardEntry[] = [{ user, score, rank, ts }]
-// submit(score: number): Promise&lt;void&gt;</code></pre>
-
-      <h2>useGameSounds()</h2>
-      <p>Mute-aware sound effects. Respects the global mute toggle in GameTopbar.</p>
-      <pre><code>const { play } = useGameSounds({
-  move: '/sounds/move.mp3',
-  capture: '/sounds/capture.mp3',
-  win: '/sounds/win.mp3',
-})
-
-play('move') // no-op if muted</code></pre>
-
-      <h2>useSound()</h2>
-      <p>Low-level sound hook for single effects.</p>
-      <pre><code>const { play, muted } = useSound('/sounds/click.mp3')</code></pre>
-
-      <h2>Leaderboard</h2>
-      <p>Drop-in leaderboard UI component.</p>
-      <pre><code>&lt;Leaderboard gameId="chess" limit={10} /&gt;</code></pre>
-
+      <p><code>useRooms({ gameId, roomId, baseUrl, onMessage, onStatusChange })</code> connects to a game-owned room Worker. <code>roomId: null</code> stays idle and <code>baseUrl</code> defaults to the current origin. <code>status</code> is idle, connecting, connected, closed, or error. <code>create()</code> returns a room ID; set it as <code>roomId</code> to connect. <code>send(message)</code> sends JSON with a string <code>type</code> and drops messages while the socket is closed. The game defines its protocol and server-side rules.</p>
+      <p>On main, but <strong>not in published 0.2.2</strong>, the hook also returns <code>reconnecting</code>, <code>reconnectAttempt</code>, and <code>retry()</code>, and retries dropped connections up to eight times with backoff. Reconnecting alone does not restore a player's seat; the game protocol must handle that.</p>
+      <h2>useSound() and useGameSounds()</h2>
+      <p><code>useSound()</code> returns <code>muted</code> and <code>toggle()</code>; sound starts muted. <code>useGameSounds()</code> provides synthesized, mute-aware <code>playMove</code>, <code>playScore</code>, <code>playError</code>, <code>playGameOver</code>, <code>playLevelUp</code>, <code>playDrop</code>, <code>playClear</code>, and <code>playTick</code> callbacks. Use both inside <code>GameShell</code>.</p>
+      <h2>useLeaderboard() and Leaderboard</h2>
+      <p><strong>Leaderboards are not available yet:</strong> the service called by the SDK does not currently answer. The API is documented for reference, not as a working service.</p>
+      <p><code>useLeaderboard(gameId)</code> returns <code>topScores</code>, <code>recentScores</code>, <code>loading</code>, <code>refresh()</code>, and <code>submitScore(score)</code>, which resolves to <code>{ ok, rank? }</code>. Pass the two arrays and loading to <code>Leaderboard</code>. Each <code>LeaderboardEntry</code> has <code>player_name</code>, <code>score</code>, <code>created_at</code>, and optional <code>user_id</code> and <code>avatar_url</code>.</p>
       <h2>Full Exports</h2>
-      <pre><code>// Components
-export { GameShell, GameTopbar, GameAuth, GameButton, Leaderboard }
-
-// Hooks
-export { useAuth, useRooms, useLeaderboard, useGameSounds, useSound }
-
-// Types
-export type {
-  GameShellProps, GameTopbarProps, GameTopbarStat,
-  GameButtonProps, GameButtonVariant, GameButtonSize,
-  LeaderboardProps, LeaderboardEntry,
-  User, RoomMessage, RoomStatus, UseRoomsOptions, UseRoomsResult
-}</code></pre>
+      <pre><code>export { GameShell, GameTopbar, GameAuth, GameButton, Leaderboard,
+  useAuth, useRooms, useLeaderboard, useGameSounds, useSound } from '@progamestore/games'
+export type { GameShellProps, GameTopbarProps, GameTopbarStat,
+  GameButtonProps, GameButtonVariant, GameButtonSize, LeaderboardProps,
+  LeaderboardEntry, User, RoomMessage, RoomStatus, UseRoomsOptions,
+  UseRoomsResult } from '@progamestore/games'</code></pre>
 
     </div>
   </main>
