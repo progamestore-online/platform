@@ -94,3 +94,107 @@ test('reports absent, running, failed, successful and stale releases with live b
     globalThis.fetch = original;
   }
 });
+
+test('publish requires owner and confirmation and only changes state for a current live successful release', async () => {
+  const { publishGame } = await import('../src/tools/release.ts');
+  const original = globalThis.fetch;
+  let head = sha;
+  let run = null;
+  let address = sha;
+  let changes = 0;
+  const store = {
+    ...registry,
+    publishGame: async () => {
+      changes++;
+    },
+  };
+  globalThis.fetch = async (url) => {
+    if (url.includes('/git/ref/')) return Response.json({ object: { sha: head } });
+    if (url.includes('/workflows/')) return Response.json({ workflow_runs: run ? [run] : [] });
+    throw Error(url);
+  };
+  const live = async (url) => new Response(url.includes('pgs-build-id') ? address : 'ok');
+  const call = (user = 'u', dry = false, confirm = true) =>
+    publishGame(store, user, 'owned', dry, confirm, undefined, 'token', live);
+  try {
+    await assert.rejects(call('u', false, false), /Confirmation/);
+    await assert.rejects(call('other'), /ownership/);
+    assert.deepEqual((await call()).missing, ['no release run']);
+    run = {
+      id: 1,
+      head_sha: sha,
+      status: 'in_progress',
+      conclusion: null,
+      html_url: 'https://example.com/run',
+    };
+    assert.ok((await call()).missing.includes('successful release'));
+    run = { ...run, status: 'completed', conclusion: 'failure' };
+    assert.ok((await call()).missing.includes('successful release'));
+    run = { ...run, conclusion: 'success' };
+    head = old;
+    assert.ok((await call()).missing.includes('newest commit has not been released'));
+    head = sha;
+    address = old;
+    assert.ok((await call()).missing.includes('live address does not serve release'));
+    address = sha;
+    assert.equal((await call('u', true)).published, false);
+    assert.equal(changes, 0);
+    const result = await call();
+    assert.equal(result.published, true);
+    assert.match(result.message, /does not list/);
+    assert.equal(changes, 1);
+    globalThis.fetch = async () => {
+      throw Error('offline');
+    };
+    assert.ok((await call()).missing.includes('release status unknown'));
+    assert.equal(changes, 1);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('publishing refuses when main changes during verification', async () => {
+  const { publishGame } = await import('../src/tools/release.ts');
+  const original = globalThis.fetch;
+  let reads = 0;
+  let writes = 0;
+  const store = {
+    ...registry,
+    publishGame: async () => {
+      writes++;
+    },
+  };
+  globalThis.fetch = async (url) => {
+    if (url.includes('/git/ref/'))
+      return Response.json({ object: { sha: ++reads === 1 ? sha : old } });
+    if (url.includes('/workflows/'))
+      return Response.json({
+        workflow_runs: [
+          {
+            id: 1,
+            head_sha: sha,
+            status: 'completed',
+            conclusion: 'success',
+            html_url: 'https://example.com/run',
+          },
+        ],
+      });
+    throw Error(url);
+  };
+  try {
+    const result = await publishGame(
+      store,
+      'u',
+      'owned',
+      false,
+      true,
+      undefined,
+      'token',
+      async (url) => new Response(url.includes('pgs-build-id') ? sha : 'ok'),
+    );
+    assert.equal(result.published, false);
+    assert.equal(writes, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

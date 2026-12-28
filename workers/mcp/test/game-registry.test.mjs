@@ -301,3 +301,14 @@ test('audit persists bounded paths and commit metadata', async () => {
   assert.deepEqual(JSON.parse(row.paths), paths.slice(0, 20));
   assert.equal(row.sha, 'abc');
 });
+
+test('publishing changes only the owned game', async () => {
+  const { store, db } = registry();
+  db.prepare(
+    "INSERT INTO games(id, name, repo, owner_id, state) VALUES ('new-game', 'New', 'progamestore-online/new-game', 'owner', 'ready')",
+  ).run();
+  await assert.rejects(store.publishGame('new-game', 'other'), /ownership/);
+  assert.equal((await store.listGames())[0].state, 'ready');
+  await store.publishGame('new-game', 'owner');
+  assert.equal((await store.listGames())[0].state, 'published');
+});

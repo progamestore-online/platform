@@ -283,6 +283,17 @@ export class GameRegistry extends DurableObject {
       .toArray();
   }
 
+  async publishGame(id: string, ownerId: string): Promise<void> {
+    const rows = this.ctx.storage.sql
+      .exec(
+        "UPDATE games SET state = 'published' WHERE id = ? AND owner_id = ? RETURNING id",
+        id,
+        ownerId,
+      )
+      .toArray();
+    if (!rows.length) throw new Error('Game ownership required');
+  }
+
   async listGames(): Promise<GameRecord[]> {
     return this.ctx.storage.sql
       .exec<GameRecord>(

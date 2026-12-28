@@ -1,4 +1,5 @@
 import { releaseFailure, releaseSnapshot } from '../github.js';
+import { requireGameOwner, requireWritePermission } from '../safety.js';
 import { gameInfo, type Registry } from './catalog.js';
 
 export async function deployStatus(
@@ -41,4 +42,55 @@ export async function deployStatus(
     }
   }
   return { mainSha: snapshot.mainSha, run: snapshot.run, failure, live };
+}
+
+export async function publishGame(
+  registry: Registry & { publishGame(id: string, ownerId: string): Promise<void> },
+  userId: string,
+  id: string,
+  dryRun: boolean,
+  confirm: boolean,
+  readOnly?: string,
+  token?: string,
+  fetcher: typeof fetch = fetch,
+) {
+  requireWritePermission(readOnly, confirm);
+  const game = await gameInfo(registry, id);
+  requireGameOwner(userId, id, game);
+  const status = await deployStatus(registry, id, token, fetcher);
+  const missing: string[] = [];
+  if (status.run === 'unknown' || status.mainSha === null) missing.push('release status unknown');
+  else if (!status.run) missing.push('no release run');
+  else {
+    if (status.run.head_sha !== status.mainSha) missing.push('newest commit has not been released');
+    if (status.run.status !== 'completed' || status.run.conclusion !== 'success')
+      missing.push('successful release');
+    if (status.live !== 'yes')
+      missing.push(
+        status.live === 'unknown' ? 'live address unknown' : 'live address does not serve release',
+      );
+  }
+  const message = 'The store page does not list this game yet.';
+  if (missing.length || dryRun) return { published: false, dryRun, missing, message, status };
+  // Recheck external state immediately before the owner-checked state update.
+  const latest = await deployStatus(registry, id, token, fetcher);
+  if (
+    latest.run === 'unknown' ||
+    !latest.run ||
+    latest.mainSha !== status.mainSha ||
+    latest.run.head_sha !== latest.mainSha ||
+    latest.run.status !== 'completed' ||
+    latest.run.conclusion !== 'success' ||
+    latest.live !== 'yes'
+  ) {
+    return {
+      published: false,
+      dryRun,
+      missing: ['release or live address changed or became unknown'],
+      message,
+      status: latest,
+    };
+  }
+  await registry.publishGame(id, userId);
+  return { published: true, dryRun, missing: [], message, status: latest };
 }

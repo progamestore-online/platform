@@ -14,7 +14,7 @@ import { gameInfo, listGames, templates } from './tools/catalog.js';
 import { createGame } from './tools/create-game.js';
 import { deleteFile, listFiles, readFile, searchFiles, writeFiles } from './tools/game-files.js';
 import type { Env, McpProps } from './tools/registration.js';
-import { deployStatus } from './tools/release.js';
+import { deployStatus, publishGame } from './tools/release.js';
 import { toolResult as result } from './tools/result.js';
 
 export { GameRegistry } from './game-registry.js';
@@ -130,6 +130,30 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
         result(async () =>
           creationStatus(registry, creation_id, await identity(), this.env.GITHUB_TOKEN),
         ),
+    );
+    this.server.registerTool(
+      'publish_game',
+      {
+        description: 'Publish a game after its latest release is live; confirm is required.',
+        inputSchema: { game_id: z.string(), dry_run: z.boolean(), confirm: z.boolean().optional() },
+      },
+      async ({ game_id, dry_run, confirm }) =>
+        result(async () => {
+          const user = await identity();
+          const work = () =>
+            publishGame(
+              registry,
+              user,
+              game_id,
+              dry_run,
+              confirm === true,
+              this.env.MCP_READ_ONLY,
+              this.env.GITHUB_TOKEN,
+            );
+          return dry_run
+            ? work()
+            : audited(registry, user, 'publish_game', work, { gameId: game_id });
+        }),
     );
     this.server.registerTool(
       'write_files',
