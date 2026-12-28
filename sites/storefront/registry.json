@@ -108,6 +108,36 @@
           "notes": "Initial release. Real-time multiplayer pong with WebSocket relay."
         }
       ]
+    },
+    {
+      "id": "kpop-world",
+      "name": "K-pop World Pro",
+      "category": "simulation",
+      "icon": "&#127908;",
+      "iconBg": "#fce7f3",
+      "description": "Run your own K-pop company, and visit the groups and concerts of other players.",
+      "appUrl": "https://kpop-world.progamestore.online",
+      "repo": "progamestore-online/kpop-world",
+      "cfProject": "progamestore-kpop-world",
+      "type": "multiplayer",
+      "developer": "ProGameStore",
+      "author": "ProGameStore Team",
+      "features": [
+        "Hold auditions, form groups and release songs",
+        "Share your groups in a world with other players",
+        "Watch concerts together with light sticks, claps and hearts",
+        "No chat between players"
+      ],
+      "version": "0.1.0",
+      "firstPublished": "2026-12-29",
+      "lastUpdated": "2026-12-29",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "date": "2026-12-29",
+          "notes": "First release."
+        }
+      ]
     }
   ]
 }

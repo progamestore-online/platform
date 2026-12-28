@@ -98,6 +98,12 @@ const REGISTRY_PATH = process.env.FGS_REGISTRY_PATH
       .replace(/'/g, '&#39;');
   }
 
+  function gameIcon(game) {
+    return game.id === 'kpop-world' && game.icon === '&#127908;'
+      ? game.icon
+      : escapeHtml(game.name.charAt(0).toUpperCase());
+  }
+
   // A production build must start with an empty output directory.
   if (!PREVIEW && fs.existsSync(DIST) && fs.readdirSync(DIST).length > 0) {
     throw new Error('Production output directory must be empty');
@@ -114,7 +120,7 @@ const REGISTRY_PATH = process.env.FGS_REGISTRY_PATH
       const iconBg = escapeHtml(game.iconBg || '#9333ea');
       return `        <article class="game-card" data-category="${escapeHtml(game.category)}" data-title="${escapeHtml(game.name.toLowerCase())}" data-description="${escapeHtml(game.description.toLowerCase())}">
           <a class="game-card-info" href="/games/${escapeHtml(game.id)}.html">
-            <span class="game-icon" style="background: ${iconBg}" aria-hidden="true">${escapeHtml(game.name.charAt(0).toUpperCase())}</span>
+            <span class="game-icon" style="background: ${iconBg}" aria-hidden="true">${gameIcon(game)}</span>
             <span class="game-card-copy"><span class="game-title">${escapeHtml(game.name)}</span><span class="game-category">${escapeHtml(categoryLabel(game.category))}</span><span class="game-description">${escapeHtml(game.description)}</span></span>
           </a>
           <a href="${escapeHtml(game.appUrl)}" target="_blank" rel="noopener" class="play-link" aria-label="Play ${escapeHtml(game.name)} (opens in a new tab)">Play</a>
@@ -152,7 +158,7 @@ const REGISTRY_PATH = process.env.FGS_REGISTRY_PATH
       .replace(/\{\{NAME\}\}/g, escapeHtml(game.name))
       .replace(/\{\{NAME_LOWER\}\}/g, escapeHtml(game.name.toLowerCase()))
       .replace(/\{\{ID\}\}/g, escapeHtml(game.id))
-      .replace(/\{\{ICON\}\}/g, escapeHtml(game.name.charAt(0).toUpperCase()))
+      .replace(/\{\{ICON\}\}/g, gameIcon(game))
       .replace(/\{\{ICON_BG\}\}/g, escapeHtml(game.iconBg))
       .replace(/\{\{CATEGORY_LABEL\}\}/g, escapeHtml(categoryLabel(game.category)))
       .replace(/\{\{DESCRIPTION\}\}/g, escapeHtml(game.description))

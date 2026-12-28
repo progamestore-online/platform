@@ -1,4 +1,4 @@
-﻿const { test } = require('node:test');
+const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -100,7 +100,7 @@ test('fixture build is offline and production refuses its output', () => {
     );
   }
   const index = fs.readFileSync(path.join(output, 'index.html'), 'utf8');
-  for (const id of ['chess', 'checkers', 'pong']) {
+  for (const id of ['chess', 'checkers', 'pong', 'kpop-world']) {
     assert.match(index, new RegExp(`href="/games/${id}\\.html"`));
     assert.match(index, new RegExp(`href="https://${id}\\.progamestore\\.online"`));
   }
@@ -151,6 +151,7 @@ test('production builds are offline, reproducible, and share site navigation', (
     const sitemap = fs.readFileSync(path.join(outputs[0], 'sitemap.xml'), 'utf8');
     assert.doesNotMatch(sitemap, /\.html<\/loc>/);
     assert.match(sitemap, /\/games\/pong<\/loc>/);
+    assert.match(sitemap, /\/games\/kpop-world<\/loc>/);
     const html = files(outputs[0]).filter((file) => file.endsWith('.html'));
     const chrome = html.map((file) => {
       const content = fs.readFileSync(path.join(outputs[0], file), 'utf8');

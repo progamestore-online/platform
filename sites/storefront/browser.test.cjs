@@ -41,7 +41,18 @@ for (const width of [375, 1280]) {
     const page = await browser.newPage({ viewport: { width, height: 800 }, colorScheme: 'light' });
     const base = `http://127.0.0.1:${server.address().port}`;
     await page.goto(base);
-    assert.equal(await page.locator('.game-card:visible').count(), 3);
+    assert.equal(await page.locator('.game-card:visible').count(), 4);
+    await page.locator('#game-search').fill('k-pop');
+    assert.deepEqual(await page.locator('.game-card:visible .game-title').allTextContents(), [
+      'K-pop World Pro',
+    ]);
+    assert.equal(await page.locator('.game-card:visible .game-icon').textContent(), '\u{1f3a4}');
+    await page.locator('#game-search').fill('');
+    await page.locator('[data-category="simulation"].filter-btn').click();
+    assert.deepEqual(await page.locator('.game-card:visible .game-title').allTextContents(), [
+      'K-pop World Pro',
+    ]);
+    await page.locator('[data-category="all"].filter-btn').click();
     await page.locator('#game-search').fill('pon');
     assert.deepEqual(await page.locator('.game-card:visible .game-title').allTextContents(), [
       'Pong',
@@ -67,6 +78,15 @@ for (const width of [375, 1280]) {
       await page.goto(`${base}/games/${game.id}`);
       assert.equal(await page.locator('h1').textContent(), game.name);
       assert.equal(await page.locator('.detail-play').getAttribute('href'), game.appUrl);
+      if (game.id === 'kpop-world') {
+        assert.equal(await page.locator('.detail-heading .game-icon').textContent(), '\u{1f3a4}');
+        assert.equal(
+          await page.locator('a[href*="github.com/progamestore-online/kpop-world"]').count(),
+          0,
+        );
+        assert.doesNotMatch(await page.locator('main').innerText(), /\$\d|\bprice\b|\btrial\b/i);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      }
     }
     const response = await page.goto(`${base}/nonexistent`);
     assert.equal(response.status(), 404);
