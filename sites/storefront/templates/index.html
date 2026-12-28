@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>ProGameStore — Premium Web Games</title>
-  <meta name="description" content="A marketplace of premium web games. Multiplayer, server-side AI, cloud sync — subscription-priced. Works on mobile, tablet, and desktop. Quality-gated." />
+  <meta name="description" content="A marketplace of premium web games. Multiplayer, server-side AI, cloud sync — designed for multiplayer. Works on mobile, tablet, and desktop. Quality-gated." />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="ProGameStore — Premium Web Games" />
-  <meta property="og:description" content="A marketplace of premium web games. Multiplayer, server-side AI, cloud sync — subscription-priced. Works on mobile, tablet, and desktop. Quality-gated." />
+  <meta property="og:description" content="A marketplace of premium web games. Multiplayer, server-side AI, cloud sync — designed for multiplayer. Works on mobile, tablet, and desktop. Quality-gated." />
   <meta property="og:url" content="https://progamestore.online/" />
   <meta property="og:image" content="https://progamestore.online/icon-512.png?v=2026-11-18" />
   <meta name="twitter:card" content="summary_large_image" />
@@ -45,7 +45,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data:; script-src 'self' '{{INLINE_SCRIPT_HASH}}'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self' https://*.progamestore.online https://api.freeappstore.online; frame-src https://*.progamestore.online https://*.freegamestore.online; base-uri 'self';" />
   <!-- Apply theme before paint to avoid flash. Reads localStorage then falls back to system preference. -->
   <script>
-    (function(){try{var s=localStorage.getItem('pgs-theme');var d=s?s==='dark':window.matchMedia('(prefers-color-scheme: dark)').matches;if(d)document.documentElement.classList.add('dark');}catch(e){}})();
+    (()=> {try{var s=localStorage.getItem('pgs-theme');var d=s?s==='dark':window.matchMedia('(prefers-color-scheme: dark)').matches;if(d)document.documentElement.classList.add('dark');}catch(e){}})();
   </script>
   <link rel="stylesheet" href="style.css" />
 </head>

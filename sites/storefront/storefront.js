@@ -8,17 +8,17 @@
  * Theme toggle + mobile nav are handled by theme.js so they apply on every page.
  * Vendored — each store ships its own copy.
  */
-(function () {
+(() => {
   // ---------- Mode tabs ----------
-  (function () {
+  (() => {
     var aiWrap = document.getElementById('aiInputWrap');
     var searchWrap = document.getElementById('searchInputWrap');
     var aiInput = document.getElementById('ai-prompt');
     if (!aiWrap || !searchWrap) return;
 
-    document.querySelectorAll('.mode-tab').forEach(function (tab) {
-      tab.addEventListener('click', function () {
-        document.querySelectorAll('.mode-tab').forEach(function (t) {
+    document.querySelectorAll('.mode-tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('.mode-tab').forEach((t) => {
           t.classList.remove('active');
           t.setAttribute('aria-selected', 'false');
         });
@@ -39,7 +39,7 @@
     });
 
     if (aiInput) {
-      aiInput.addEventListener('keydown', function (e) {
+      aiInput.addEventListener('keydown', (e) => {
         if (e.key !== 'Enter' || !aiInput.value.trim()) return;
         e.preventDefault();
         var sb = document.getElementById('storefront-search');
@@ -53,9 +53,9 @@
   })();
 
   // ---------- Sort tabs (visual only) ----------
-  document.querySelectorAll('.apps-tab').forEach(function (tab) {
-    tab.addEventListener('click', function () {
-      document.querySelectorAll('.apps-tab').forEach(function (t) {
+  document.querySelectorAll('.apps-tab').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      document.querySelectorAll('.apps-tab').forEach((t) => {
         t.classList.remove('active');
         t.setAttribute('aria-selected', 'false');
       });
@@ -65,7 +65,7 @@
   });
 
   // ---------- Split-pane preview ----------
-  (function () {
+  (() => {
     var pane = document.getElementById('previewPane');
     if (!pane) return;
     var SPLIT_MQ = window.matchMedia('(min-width: 1024px)');
@@ -96,19 +96,25 @@
     }
 
     function showLoadError(meta) {
-      if (loadTimeout) { clearTimeout(loadTimeout); loadTimeout = null; }
+      if (loadTimeout) {
+        clearTimeout(loadTimeout);
+        loadTimeout = null;
+      }
       pane.classList.remove('is-loading');
       frame.hidden = true;
       if (empty) {
         empty.hidden = false;
         empty.classList.add('is-error');
-        if (emptyTitleEl) emptyTitleEl.textContent = (meta.name || 'This game') + " can't embed here";
-        if (emptyTipEl) emptyTipEl.innerHTML = 'It blocks iframes. Click <strong>↗ New tab</strong> to launch it normally.';
+        if (emptyTitleEl)
+          emptyTitleEl.textContent = (meta.name || 'This game') + " can't embed here";
+        if (emptyTipEl)
+          emptyTipEl.innerHTML =
+            'It blocks iframes. Click <strong>↗ New tab</strong> to launch it normally.';
       }
     }
 
     function activate(card) {
-      document.querySelectorAll('.app-card.compact.is-active').forEach(function (c) {
+      document.querySelectorAll('.app-card.compact.is-active').forEach((c) => {
         c.classList.remove('is-active');
       });
       if (card) card.classList.add('is-active');
@@ -116,7 +122,9 @@
 
     function setTitle(name, url) {
       var host = '';
-      try { host = url ? new URL(url).host : ''; } catch (e) {}
+      try {
+        host = url ? new URL(url).host : '';
+      } catch (e) {}
       title.innerHTML = '';
       title.appendChild(document.createTextNode(name || 'No game selected'));
       if (host) {
@@ -154,18 +162,23 @@
       // iframe load event misses (browsers fire `load` on their own error pages).
       var token = ++loadToken;
       fetch(meta.url, { method: 'GET', mode: 'no-cors', cache: 'no-store', credentials: 'omit' })
-        .then(function () {
+        .then(() => {
           if (token !== loadToken) return;
           frame.src = meta.url;
           if (loadTimeout) clearTimeout(loadTimeout);
-          loadTimeout = setTimeout(function () { showLoadError(meta); }, 10000);
+          loadTimeout = setTimeout(() => {
+            showLoadError(meta);
+          }, 10000);
           frame.addEventListener('load', function once() {
             pane.classList.remove('is-loading');
             frame.removeEventListener('load', once);
-            if (loadTimeout) { clearTimeout(loadTimeout); loadTimeout = null; }
+            if (loadTimeout) {
+              clearTimeout(loadTimeout);
+              loadTimeout = null;
+            }
           });
         })
-        .catch(function () {
+        .catch(() => {
           if (token !== loadToken) return;
           showLoadError(meta);
         });
@@ -174,7 +187,10 @@
     function clearPane() {
       current = null;
       loadToken++;
-      if (loadTimeout) { clearTimeout(loadTimeout); loadTimeout = null; }
+      if (loadTimeout) {
+        clearTimeout(loadTimeout);
+        loadTimeout = null;
+      }
       frame.removeAttribute('src');
       frame.hidden = true;
       empty.hidden = false;
@@ -206,10 +222,10 @@
       };
     }
 
-    document.querySelectorAll('#apps-grid .app-card.compact').forEach(function (card) {
+    document.querySelectorAll('#apps-grid .app-card.compact').forEach((card) => {
       var aboutUrl = card.dataset.about;
       card.style.cursor = 'pointer';
-      card.addEventListener('click', function (e) {
+      card.addEventListener('click', (e) => {
         var onCta = !!e.target.closest('.app-cta');
         if (SPLIT_MQ.matches) {
           e.preventDefault();
@@ -220,30 +236,37 @@
       });
     });
 
-    if (btnNewTab) btnNewTab.addEventListener('click', function () {
-      if (current && current.url) window.open(current.url, '_blank', 'noopener');
-    });
-    if (btnAbout) btnAbout.addEventListener('click', function () {
-      if (current && current.aboutUrl) window.location.href = current.aboutUrl;
-    });
+    if (btnNewTab)
+      btnNewTab.addEventListener('click', () => {
+        if (current && current.url) window.open(current.url, '_blank', 'noopener');
+      });
+    if (btnAbout)
+      btnAbout.addEventListener('click', () => {
+        if (current && current.aboutUrl) window.location.href = current.aboutUrl;
+      });
     if (btnClose) btnClose.addEventListener('click', clearPane);
-    if (btnFullscreen) btnFullscreen.addEventListener('click', function () {
-      if (frame.requestFullscreen) frame.requestFullscreen();
-      else if (frame.webkitRequestFullscreen) frame.webkitRequestFullscreen();
-    });
+    if (btnFullscreen)
+      btnFullscreen.addEventListener('click', () => {
+        if (frame.requestFullscreen) frame.requestFullscreen();
+        else if (frame.webkitRequestFullscreen) frame.webkitRequestFullscreen();
+      });
 
     // Deep link: ?game=<id> (also accept ?app= for cross-store URLs from FAS).
     try {
       var params = new URLSearchParams(window.location.search);
       var wantId = params.get('game') || params.get('app');
       if (wantId && SPLIT_MQ.matches) {
-        var match = document.querySelector('#apps-grid .app-card.compact[data-id="' + CSS.escape(wantId) + '"]');
+        var match = document.querySelector(
+          '#apps-grid .app-card.compact[data-id="' + CSS.escape(wantId) + '"]',
+        );
         if (match) loadInPane(cardMeta(match), match);
       }
     } catch (e) {}
 
     if (SPLIT_MQ.addEventListener) {
-      SPLIT_MQ.addEventListener('change', function (e) { if (!e.matches) activate(null); });
+      SPLIT_MQ.addEventListener('change', (e) => {
+        if (!e.matches) activate(null);
+      });
     }
   })();
 })();

@@ -10,7 +10,9 @@ const PREVIEW = process.env.FIXTURE === '1';
 // suite in test/build.test.mjs can run a parallel build against a temp
 // registry without touching real outputs.
 const DIST = process.env.FGS_DIST ? path.resolve(process.env.FGS_DIST) : path.join(ROOT, 'dist');
-const REGISTRY_PATH = process.env.FGS_REGISTRY_PATH ? path.resolve(process.env.FGS_REGISTRY_PATH) : path.join(ROOT, 'registry.json');
+const REGISTRY_PATH = process.env.FGS_REGISTRY_PATH
+  ? path.resolve(process.env.FGS_REGISTRY_PATH)
+  : path.join(ROOT, 'registry.json');
 
 // Read registry
 const registry = JSON.parse(fs.readFileSync(REGISTRY_PATH, 'utf8'));
@@ -30,14 +32,26 @@ function validateRegistry(items) {
     if (!g.id || !ID_RE.test(g.id)) errors.push(`bad id: ${JSON.stringify(g.id)}`);
     else if (seenIds.has(g.id)) errors.push(`duplicate id: ${JSON.stringify(g.id)}`);
     else seenIds.add(g.id);
-    if (!safeText(g.name, 80)) errors.push(`${g.id}: name must be 1-80 chars without control chars`);
-    if (!g.appUrl || !URL_RE.test(g.appUrl)) errors.push(`${g.id}: appUrl must be https://*.progamestore.online, got ${JSON.stringify(g.appUrl)}`);
-    if (g.iconBg && !COLOR_RE.test(g.iconBg)) errors.push(`${g.id}: iconBg must be a #hex color, got ${JSON.stringify(g.iconBg)}`);
-    if (g.category != null && !safeText(g.category, 80)) errors.push(`${g.id}: bad category ${JSON.stringify(g.category)}`);
-    if (g.description != null && !safeText(g.description, 500)) errors.push(`${g.id}: description must be 1-500 chars without control chars`);
-    if (g.developer != null && !safeText(g.developer, 60)) errors.push(`${g.id}: bad developer ${JSON.stringify(g.developer)}`);
-    if (g.author != null && !safeText(g.author, 60)) errors.push(`${g.id}: bad author ${JSON.stringify(g.author)}`);
-    if (g.repo != null && (typeof g.repo !== 'string' || g.repo.length > 100 || !/^[\w.-]+\/[\w.-]+$/.test(g.repo))) {
+    if (!safeText(g.name, 80))
+      errors.push(`${g.id}: name must be 1-80 chars without control chars`);
+    if (!g.appUrl || !URL_RE.test(g.appUrl))
+      errors.push(
+        `${g.id}: appUrl must be https://*.progamestore.online, got ${JSON.stringify(g.appUrl)}`,
+      );
+    if (g.iconBg && !COLOR_RE.test(g.iconBg))
+      errors.push(`${g.id}: iconBg must be a #hex color, got ${JSON.stringify(g.iconBg)}`);
+    if (g.category != null && !safeText(g.category, 80))
+      errors.push(`${g.id}: bad category ${JSON.stringify(g.category)}`);
+    if (g.description != null && !safeText(g.description, 500))
+      errors.push(`${g.id}: description must be 1-500 chars without control chars`);
+    if (g.developer != null && !safeText(g.developer, 60))
+      errors.push(`${g.id}: bad developer ${JSON.stringify(g.developer)}`);
+    if (g.author != null && !safeText(g.author, 60))
+      errors.push(`${g.id}: bad author ${JSON.stringify(g.author)}`);
+    if (
+      g.repo != null &&
+      (typeof g.repo !== 'string' || g.repo.length > 100 || !/^[\w.-]+\/[\w.-]+$/.test(g.repo))
+    ) {
       errors.push(`${g.id}: repo must be "owner/name", got ${JSON.stringify(g.repo)}`);
     }
   }
@@ -54,7 +68,10 @@ const detailTemplate = fs.readFileSync(path.join(ROOT, 'templates', 'game-detail
 
 // Helper: format category label (brain-training -> Brain Training)
 function categoryLabel(cat) {
-  return cat.split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+  return cat
+    .split('-')
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
 }
 
 // Helper: type label
@@ -70,7 +87,7 @@ function ghFetch(urlPath) {
   return new Promise((resolve, reject) => {
     const headers = {
       'User-Agent': 'progamestore-build',
-      'Accept': 'application/vnd.github+json',
+      Accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
     };
     if (GH_TOKEN) headers['Authorization'] = `Bearer ${GH_TOKEN}`;
@@ -81,11 +98,16 @@ function ghFetch(urlPath) {
         res.on('data', (chunk) => (data += chunk));
         res.on('end', () => {
           if (res.statusCode >= 200 && res.statusCode < 300) {
-            try { resolve(JSON.parse(data)); }
-            catch (e) { reject(new Error(`bad JSON from ${urlPath}: ${e.message}`)); }
+            try {
+              resolve(JSON.parse(data));
+            } catch (e) {
+              reject(new Error(`bad JSON from ${urlPath}: ${e.message}`));
+            }
           } else {
             const isRateLimit = res.statusCode === 403 && /rate limit/i.test(data);
-            reject(new Error(`${urlPath} → ${res.statusCode}${isRateLimit ? ' (rate limited)' : ''}`));
+            reject(
+              new Error(`${urlPath} → ${res.statusCode}${isRateLimit ? ' (rate limited)' : ''}`),
+            );
           }
         });
       },
@@ -95,8 +117,16 @@ function ghFetch(urlPath) {
   });
 }
 
-const FMT_DATE = new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
-const FMT_SHORT = new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+const FMT_DATE = new Intl.DateTimeFormat('en-US', {
+  year: 'numeric',
+  month: 'long',
+  day: 'numeric',
+});
+const FMT_SHORT = new Intl.DateTimeFormat('en-US', {
+  year: 'numeric',
+  month: 'short',
+  day: 'numeric',
+});
 
 function escapeHtml(s) {
   return String(s)
@@ -195,19 +225,21 @@ function renderHistorySection(repo, history) {
       <p><a class="source-link" href="${githubAllUrl}" target="_blank" rel="noopener">See full history on GitHub &rarr;</a></p>
     </section>`;
   }
-  const items = history.commits.map((c) => {
-    const date = new Date(c.commit.author?.date ?? c.commit.committer?.date);
-    const isoDate = date.toISOString().slice(0, 10);
-    const shortDate = FMT_SHORT.format(date);
-    const firstLine = (c.commit.message || '').split('\n')[0].trim();
-    const msg = escapeHtml(firstLine).slice(0, 140);
-    const sha = c.sha.slice(0, 7);
-    return `<li class="version-row">
+  const items = history.commits
+    .map((c) => {
+      const date = new Date(c.commit.author?.date ?? c.commit.committer?.date);
+      const isoDate = date.toISOString().slice(0, 10);
+      const shortDate = FMT_SHORT.format(date);
+      const firstLine = (c.commit.message || '').split('\n')[0].trim();
+      const msg = escapeHtml(firstLine).slice(0, 140);
+      const sha = c.sha.slice(0, 7);
+      return `<li class="version-row">
       <time datetime="${isoDate}" class="version-date">${shortDate}</time>
       <span class="version-msg">${msg}</span>
       <a class="version-sha" href="${c.html_url}" target="_blank" rel="noopener">${sha}</a>
     </li>`;
-  }).join('\n');
+    })
+    .join('\n');
   return `<section class="app-section">
       <h2>Recent updates</h2>
       <ul class="version-log">
@@ -223,13 +255,19 @@ function renderPublishedLine(history) {
   const lastCommit = history.commits?.[0];
   const updated = lastCommit?.commit?.author?.date
     ? new Date(lastCommit.commit.author.date)
-    : history.meta.pushed_at ? new Date(history.meta.pushed_at) : null;
+    : history.meta.pushed_at
+      ? new Date(history.meta.pushed_at)
+      : null;
   const parts = [];
   if (created) {
-    parts.push(`First published <time datetime="${created.toISOString().slice(0,10)}">${FMT_DATE.format(created)}</time>`);
+    parts.push(
+      `First published <time datetime="${created.toISOString().slice(0, 10)}">${FMT_DATE.format(created)}</time>`,
+    );
   }
   if (updated) {
-    parts.push(`last updated <time datetime="${updated.toISOString().slice(0,10)}">${FMT_DATE.format(updated)}</time>`);
+    parts.push(
+      `last updated <time datetime="${updated.toISOString().slice(0, 10)}">${FMT_DATE.format(updated)}</time>`,
+    );
   }
   if (parts.length === 0) return '';
   return `<p class="published-line">${parts.join(' &middot; ')}</p>`;
@@ -241,11 +279,12 @@ fs.mkdirSync(path.join(DIST, 'games'), { recursive: true });
 // --- Generate index.html ---
 
 // Build game cards — compact letter-badge layout, Figma 2026
-const gameCards = games.map(game => {
-  // Letter fallback on data-attribute; storefront.js binds the error handler.
-  const letter = escapeHtml((game.name || '?').trim().charAt(0).toUpperCase());
-  const iconBg = escapeHtml(game.iconBg || '#9333ea');
-  return `        <div class="app-card compact" data-id="${escapeHtml(game.id)}" data-category="${escapeHtml(game.category)}" data-about="/games/${escapeHtml(game.id)}.html">
+const gameCards = games
+  .map((game) => {
+    // Letter fallback on data-attribute; storefront.js binds the error handler.
+    const letter = escapeHtml((game.name || '?').trim().charAt(0).toUpperCase());
+    const iconBg = escapeHtml(game.iconBg || '#9333ea');
+    return `        <div class="app-card compact" data-id="${escapeHtml(game.id)}" data-category="${escapeHtml(game.category)}" data-about="/games/${escapeHtml(game.id)}.html">
           <div class="app-icon" data-letter="${letter}" style="background: ${iconBg};">
             <img src="${escapeHtml(game.appUrl)}/apple-touch-icon.png" alt="" loading="lazy" />
           </div>
@@ -258,7 +297,8 @@ const gameCards = games.map(game => {
             <span class="cta-label">Play</span>
           </a>
         </div>`;
-}).join('\n\n');
+  })
+  .join('\n\n');
 
 // SHA-256 of the inline no-flash theme bootstrap so CSP can whitelist it
 // without 'unsafe-inline'. The bootstrap is the first <script> inside <head>.
@@ -267,7 +307,8 @@ if (!inlineScriptMatch) {
   console.error('Could not locate the inline bootstrap <script> for CSP hashing');
   process.exit(1);
 }
-const inlineScriptHash = 'sha256-' + crypto.createHash('sha256').update(inlineScriptMatch[1]).digest('base64');
+const inlineScriptHash =
+  'sha256-' + crypto.createHash('sha256').update(inlineScriptMatch[1]).digest('base64');
 
 // indexHtml is finalized inside the async IIFE below — cross-store
 // registry fetch is async, and we want to embed it into the page.
@@ -324,21 +365,18 @@ function fetchManifest(appUrl) {
   return new Promise((resolve) => {
     try {
       const u = new URL('/manifest.json', appUrl);
-      const req = https.request(
-        { hostname: u.hostname, path: u.pathname, method: 'GET' },
-        (r) => {
-          let data = '';
-          r.on('data', (c) => (data += c));
-          r.on('end', () => {
-            if (r.statusCode !== 200) return resolve(null);
-            try {
-              resolve(JSON.parse(data));
-            } catch {
-              resolve(null);
-            }
-          });
-        },
-      );
+      const req = https.request({ hostname: u.hostname, path: u.pathname, method: 'GET' }, (r) => {
+        let data = '';
+        r.on('data', (c) => (data += c));
+        r.on('end', () => {
+          if (r.statusCode !== 200) return resolve(null);
+          try {
+            resolve(JSON.parse(data));
+          } catch {
+            resolve(null);
+          }
+        });
+      });
       req.on('error', () => resolve(null));
       req.setTimeout(6000, () => {
         req.destroy();
@@ -415,191 +453,192 @@ async function fetchCrossStoreRegistry() {
 }
 
 (async () => {
-console.log(`Fetching commit history for ${games.length} games (with disk cache fallback)...`);
-const [histories, auditMap, crossRegistry, manifests] = await Promise.all([
-  fetchAllHistories(games),
-  PREVIEW ? new Map() : fetchAuditSummary(),
-  PREVIEW ? { items: [], domain: 'freegamestore.online', path: 'apps' } : fetchCrossStoreRegistry(),
-  PREVIEW ? games.map(() => null) : Promise.all(games.map((g) => fetchManifest(g.appUrl))),
-]);
+  console.log(`Fetching commit history for ${games.length} games (with disk cache fallback)...`);
+  const [histories, auditMap, crossRegistry, manifests] = await Promise.all([
+    fetchAllHistories(games),
+    PREVIEW ? new Map() : fetchAuditSummary(),
+    PREVIEW
+      ? { items: [], domain: 'freegamestore.online', path: 'apps' }
+      : fetchCrossStoreRegistry(),
+    PREVIEW ? games.map(() => null) : Promise.all(games.map((g) => fetchManifest(g.appUrl))),
+  ]);
 
-indexHtml = indexHtml.replace(
-  '{{CROSS_STORE_REGISTRY}}',
-  JSON.stringify(crossRegistry).replace(/</g, '\\u003c'),
-);
-fs.writeFileSync(path.join(DIST, 'index.html'), indexHtml);
+  indexHtml = indexHtml.replace(
+    '{{CROSS_STORE_REGISTRY}}',
+    JSON.stringify(crossRegistry).replace(/</g, '\\u003c'),
+  );
+  fs.writeFileSync(path.join(DIST, 'index.html'), indexHtml);
 
-// Quality dashboard skipped — PGS doesn't yet have a scheduled auditor.
-// When one ships, port the FGS pattern (templates/quality.html + audit
-// data folded into the JSON blob the dashboard reads). Until then, the
-// main detail page is the only quality surface.
+  // Quality dashboard skipped — PGS doesn't yet have a scheduled auditor.
+  // When one ships, port the FGS pattern (templates/quality.html + audit
+  // data folded into the JSON blob the dashboard reads). Until then, the
+  // main detail page is the only quality surface.
 
-const okCount = histories.filter((h) => Array.isArray(h?.commits) && h.commits.length > 0).length;
-console.log(`  ${okCount}/${games.length} games got commit history`);
-console.log(`  ${auditMap.size} games have audit results`);
-console.log(`  ${crossRegistry.items.length} apps available for cross-store search`);
+  const okCount = histories.filter((h) => Array.isArray(h?.commits) && h.commits.length > 0).length;
+  console.log(`  ${okCount}/${games.length} games got commit history`);
+  console.log(`  ${auditMap.size} games have audit results`);
+  console.log(`  ${crossRegistry.items.length} apps available for cross-store search`);
 
-games.forEach((game, i) => {
-  const offline = game.type === 'standalone' ? 'Yes' : 'When cached';
-  const account = game.type === 'standalone' ? 'Not required' : 'Not required';
-  const history = histories[i];
-  // PGS-specific pricing fields. Every game declares `price` in the
-  // registry; render it for the detail page. Free-trial label too.
-  const priceLabel = game.price
-    ? `$${game.price.amountUsd}/${game.price.period}`
-    : 'Subscription';
-  const trialLabel = game.price && game.price.trialDays
-    ? `${game.price.trialDays} days free`
-    : 'No trial';
+  games.forEach((game, i) => {
+    const offline = game.type === 'standalone' ? 'Yes' : 'When cached';
+    const account = game.type === 'standalone' ? 'Not required' : 'Not required';
+    const history = histories[i];
+    // XSS defense: every user-facing field that's not pre-validated to a
+    // safe shape (id, iconBg, appUrl all pass the validator above) is
+    // escaped here. NAME / DESCRIPTION / AUTHOR / DEVELOPER are free-form.
+    const html = detailTemplate
+      .replace(/\{\{NAME\}\}/g, escapeHtml(game.name))
+      .replace(/\{\{NAME_LOWER\}\}/g, escapeHtml(game.name.toLowerCase()))
+      .replace(/\{\{ID\}\}/g, escapeHtml(game.id))
+      .replace(/\{\{ICON\}\}/g, game.icon) // pre-validated HTML entity from registry
+      .replace(/\{\{ICON_BG\}\}/g, escapeHtml(game.iconBg))
+      .replace(/\{\{CATEGORY_LABEL\}\}/g, escapeHtml(categoryLabel(game.category)))
+      .replace(/\{\{DESCRIPTION\}\}/g, escapeHtml(game.description))
+      .replace(/\{\{APP_URL\}\}/g, escapeHtml(game.appUrl))
+      .replace(/\{\{REPO\}\}/g, escapeHtml(game.repo))
+      .replace(/\{\{TYPE_LABEL\}\}/g, escapeHtml(typeLabel(game.type)))
+      .replace(/\{\{DEVELOPER\}\}/g, escapeHtml(game.developer || 'ProGameStore'))
+      .replace(/\{\{AUTHOR\}\}/g, escapeHtml(game.author || game.developer || 'ProGameStore'))
+      .replace(/\{\{OFFLINE\}\}/g, offline)
+      .replace(/\{\{ACCOUNT\}\}/g, account)
+      .replace(/\{\{PUBLISHED_LINE\}\}/g, renderPublishedLine(history))
+      .replace(/\{\{HISTORY_SECTION\}\}/g, renderHistorySection(game.repo, history))
+      .replace(/\{\{AUDIT_BADGE\}\}/g, renderAuditBadge(auditMap.get(game.id)))
+      .replace(/\{\{VIEWPORT_BADGE\}\}/g, renderViewportBadge(manifests[i]));
 
-  // XSS defense: every user-facing field that's not pre-validated to a
-  // safe shape (id, iconBg, appUrl all pass the validator above) is
-  // escaped here. NAME / DESCRIPTION / AUTHOR / DEVELOPER are free-form.
-  let html = detailTemplate
-    .replace(/\{\{NAME\}\}/g, escapeHtml(game.name))
-    .replace(/\{\{NAME_LOWER\}\}/g, escapeHtml(game.name.toLowerCase()))
-    .replace(/\{\{ID\}\}/g, escapeHtml(game.id))
-    .replace(/\{\{ICON\}\}/g, game.icon) // pre-validated HTML entity from registry
-    .replace(/\{\{ICON_BG\}\}/g, escapeHtml(game.iconBg))
-    .replace(/\{\{CATEGORY_LABEL\}\}/g, escapeHtml(categoryLabel(game.category)))
-    .replace(/\{\{DESCRIPTION\}\}/g, escapeHtml(game.description))
-    .replace(/\{\{APP_URL\}\}/g, escapeHtml(game.appUrl))
-    .replace(/\{\{REPO\}\}/g, escapeHtml(game.repo))
-    .replace(/\{\{TYPE_LABEL\}\}/g, escapeHtml(typeLabel(game.type)))
-    .replace(/\{\{DEVELOPER\}\}/g, escapeHtml(game.developer || 'ProGameStore'))
-    .replace(/\{\{AUTHOR\}\}/g, escapeHtml(game.author || game.developer || 'ProGameStore'))
-    .replace(/\{\{OFFLINE\}\}/g, offline)
-    .replace(/\{\{ACCOUNT\}\}/g, account)
-    .replace(/\{\{PRICE_LABEL\}\}/g, escapeHtml(priceLabel))
-    .replace(/\{\{TRIAL_LABEL\}\}/g, escapeHtml(trialLabel))
-    .replace(/\{\{PUBLISHED_LINE\}\}/g, renderPublishedLine(history))
-    .replace(/\{\{HISTORY_SECTION\}\}/g, renderHistorySection(game.repo, history))
-    .replace(/\{\{AUDIT_BADGE\}\}/g, renderAuditBadge(auditMap.get(game.id)))
-    .replace(/\{\{VIEWPORT_BADGE\}\}/g, renderViewportBadge(manifests[i]));
+    fs.writeFileSync(path.join(DIST, 'games', `${game.id}.html`), html);
+  });
 
-  fs.writeFileSync(path.join(DIST, 'games', `${game.id}.html`), html);
-});
+  // --- Generate sitemap.xml ---
 
-// --- Generate sitemap.xml ---
+  const today = new Date().toISOString().split('T')[0];
+  const sitemapEntries = [
+    '  <url><loc>https://progamestore.online/</loc><priority>1.0</priority></url>',
+    '  <url><loc>https://progamestore.online/about.html</loc><priority>0.8</priority></url>',
+    '  <url><loc>https://progamestore.online/pricing.html</loc><priority>0.9</priority></url>',
+    '  <url><loc>https://progamestore.online/guidelines.html</loc><priority>0.7</priority></url>',
+    '  <url><loc>https://progamestore.online/privacy.html</loc><priority>0.5</priority></url>',
+    '  <url><loc>https://progamestore.online/terms.html</loc><priority>0.5</priority></url>',
+    '  <url><loc>https://progamestore.online/get-started.html</loc><priority>0.9</priority></url>',
+    '  <url><loc>https://progamestore.online/build-with-ai.html</loc><priority>0.8</priority></url>',
+    '  <url><loc>https://progamestore.online/docs.html</loc><priority>0.8</priority></url>',
+    // on PGS yet. Re-add their entries once the pages exist.
+    ...games.map(
+      (game) =>
+        `  <url><loc>https://progamestore.online/games/${game.id}.html</loc><priority>0.9</priority></url>`,
+    ),
+  ];
 
-const today = new Date().toISOString().split('T')[0];
-const sitemapEntries = [
-  '  <url><loc>https://progamestore.online/</loc><priority>1.0</priority></url>',
-  '  <url><loc>https://progamestore.online/about.html</loc><priority>0.8</priority></url>',
-  '  <url><loc>https://progamestore.online/pricing.html</loc><priority>0.9</priority></url>',
-  '  <url><loc>https://progamestore.online/guidelines.html</loc><priority>0.7</priority></url>',
-  '  <url><loc>https://progamestore.online/privacy.html</loc><priority>0.5</priority></url>',
-  '  <url><loc>https://progamestore.online/terms.html</loc><priority>0.5</priority></url>',
-  '  <url><loc>https://progamestore.online/get-started.html</loc><priority>0.9</priority></url>',
-  '  <url><loc>https://progamestore.online/build-with-ai.html</loc><priority>0.8</priority></url>',
-  '  <url><loc>https://progamestore.online/docs.html</loc><priority>0.8</priority></url>',
-  // on PGS yet. Re-add their entries once the pages exist.
-  ...games.map(game =>
-    `  <url><loc>https://progamestore.online/games/${game.id}.html</loc><priority>0.9</priority></url>`
-  )
-];
-
-const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
+  const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${sitemapEntries.join('\n')}
 </urlset>
 `;
 
-fs.writeFileSync(path.join(DIST, 'sitemap.xml'), sitemap);
+  fs.writeFileSync(path.join(DIST, 'sitemap.xml'), sitemap);
 
-// --- Copy static assets ---
+  // --- Copy static assets ---
 
-const filesToCopy = [
-  'style.css',
-  'search.js',
-  'storefront.js',
-  'theme.js',
-  'quality.js',
-  'favicon.svg',
-  'og-image.png',
-  'manifest.json',
-  'apple-touch-icon.png',
-  'icon-192.png',
-  'icon-512.png',
-  'robots.txt',
-  '404.html',
-  'about.html',
-  'contribute.html',
-  'guidelines.html',
-  'leaderboard.html',
-  'privacy.html',
-  'terms.html',
-  'build-with-ai.html',
-  'pricing.html',
-  'get-started.html',
-  'docs.html',
-  'llms.txt',
-  'SKILLS.md',
-  'skills.md',
-];
+  const filesToCopy = [
+    'style.css',
+    'search.js',
+    'storefront.js',
+    'theme.js',
+    'quality.js',
+    'favicon.svg',
+    'og-image.png',
+    'manifest.json',
+    'apple-touch-icon.png',
+    'icon-192.png',
+    'icon-512.png',
+    'robots.txt',
+    '404.html',
+    'about.html',
+    'contribute.html',
+    'guidelines.html',
+    'leaderboard.html',
+    'privacy.html',
+    'terms.html',
+    'build-with-ai.html',
+    'pricing.html',
+    'get-started.html',
+    'docs.html',
+    'llms.txt',
+    'SKILLS.md',
+    'skills.md',
+  ];
 
-// Security headers via CF Pages _headers (must be HTTP headers, not meta tags).
-fs.writeFileSync(path.join(DIST, '_headers'), [
-  '/*',
-  '  X-Frame-Options: DENY',
-  '  X-Content-Type-Options: nosniff',
-  '  Referrer-Policy: strict-origin-when-cross-origin',
-  '  Permissions-Policy: geolocation=(), microphone=(), camera=()',
-  '  Content-Security-Policy: frame-ancestors \'none\'',
-  '',
-].join('\n'));
+  // Security headers via CF Pages _headers (must be HTTP headers, not meta tags).
+  fs.writeFileSync(
+    path.join(DIST, '_headers'),
+    [
+      '/*',
+      '  X-Frame-Options: DENY',
+      '  X-Content-Type-Options: nosniff',
+      '  Referrer-Policy: strict-origin-when-cross-origin',
+      '  Permissions-Policy: geolocation=(), microphone=(), camera=()',
+      "  Content-Security-Policy: frame-ancestors 'none'",
+      '',
+    ].join('\n'),
+  );
 
-filesToCopy.forEach(file => {
-  const src = path.join(ROOT, file);
-  if (fs.existsSync(src)) {
-    fs.copyFileSync(src, path.join(DIST, file));
-  }
-});
-
-fs.cpSync(path.join(ROOT, 'fonts'), path.join(DIST, 'fonts'), { recursive: true });
-
-// AI tool guides under /ai/<slug>.html.
-const aiSrcDir = path.join(ROOT, 'ai');
-if (fs.existsSync(aiSrcDir)) {
-  const aiDestDir = path.join(DIST, 'ai');
-  fs.mkdirSync(aiDestDir, { recursive: true });
-  for (const f of fs.readdirSync(aiSrcDir)) {
-    if (!f.endsWith('.html')) continue;
-    fs.copyFileSync(path.join(aiSrcDir, f), path.join(aiDestDir, f));
-  }
-}
-
-// Auditor fixture under /audit-fixture/. Single static page with
-// query-param-driven scenarios — see audit-fixture/index.html for the
-// scenarios + their expected audit verdicts. Hosted same-origin so the
-// /quality dashboard can iframe it without any CORS dance.
-const fixtureSrcDir = path.join(ROOT, 'audit-fixture');
-if (fs.existsSync(fixtureSrcDir)) {
-  const fixtureDestDir = path.join(DIST, 'audit-fixture');
-  fs.mkdirSync(fixtureDestDir, { recursive: true });
-  for (const f of fs.readdirSync(fixtureSrcDir)) {
-    fs.copyFileSync(path.join(fixtureSrcDir, f), path.join(fixtureDestDir, f));
-  }
-}
-
-if (PREVIEW) {
-  const markHtml = (dir) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const file = path.join(dir, entry.name);
-      if (entry.isDirectory()) markHtml(file);
-      else if (entry.isFile() && entry.name.endsWith('.html')) {
-        fs.writeFileSync(file, '<!-- PREVIEW BUILD - not for production -->\n' + fs.readFileSync(file, 'utf8'));
-      }
+  filesToCopy.forEach((file) => {
+    const src = path.join(ROOT, file);
+    if (fs.existsSync(src)) {
+      fs.copyFileSync(src, path.join(DIST, file));
     }
-  };
-  markHtml(DIST);
-  fs.writeFileSync(path.join(DIST, 'PREVIEW-NOT-FOR-DEPLOYMENT.txt'), 'Offline fixture preview only. Do not deploy.\n');
-}
+  });
 
-console.log(`Built ${games.length} game cards into dist/index.html`);
-console.log(`Generated ${games.length} detail pages in dist/games/`);
-console.log('Generated dist/sitemap.xml');
-console.log('Copied static assets');
+  fs.cpSync(path.join(ROOT, 'fonts'), path.join(DIST, 'fonts'), { recursive: true });
+
+  // AI tool guides under /ai/<slug>.html.
+  const aiSrcDir = path.join(ROOT, 'ai');
+  if (fs.existsSync(aiSrcDir)) {
+    const aiDestDir = path.join(DIST, 'ai');
+    fs.mkdirSync(aiDestDir, { recursive: true });
+    for (const f of fs.readdirSync(aiSrcDir)) {
+      if (!f.endsWith('.html')) continue;
+      fs.copyFileSync(path.join(aiSrcDir, f), path.join(aiDestDir, f));
+    }
+  }
+
+  // Auditor fixture under /audit-fixture/. Single static page with
+  // query-param-driven scenarios — see audit-fixture/index.html for the
+  // scenarios + their expected audit verdicts. Hosted same-origin so the
+  // /quality dashboard can iframe it without any CORS dance.
+  const fixtureSrcDir = path.join(ROOT, 'audit-fixture');
+  if (fs.existsSync(fixtureSrcDir)) {
+    const fixtureDestDir = path.join(DIST, 'audit-fixture');
+    fs.mkdirSync(fixtureDestDir, { recursive: true });
+    for (const f of fs.readdirSync(fixtureSrcDir)) {
+      fs.copyFileSync(path.join(fixtureSrcDir, f), path.join(fixtureDestDir, f));
+    }
+  }
+
+  if (PREVIEW) {
+    const markHtml = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const file = path.join(dir, entry.name);
+        if (entry.isDirectory()) markHtml(file);
+        else if (entry.isFile() && entry.name.endsWith('.html')) {
+          fs.writeFileSync(
+            file,
+            '<!-- PREVIEW BUILD - not for production -->\n' + fs.readFileSync(file, 'utf8'),
+          );
+        }
+      }
+    };
+    markHtml(DIST);
+    fs.writeFileSync(
+      path.join(DIST, 'PREVIEW-NOT-FOR-DEPLOYMENT.txt'),
+      'Offline fixture preview only. Do not deploy.\n',
+    );
+  }
+
+  console.log(`Built ${games.length} game cards into dist/index.html`);
+  console.log(`Generated ${games.length} detail pages in dist/games/`);
+  console.log('Generated dist/sitemap.xml');
+  console.log('Copied static assets');
 })().catch((err) => {
   console.error('build failed:', err);
   process.exit(1);

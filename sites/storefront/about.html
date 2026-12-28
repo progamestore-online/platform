@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>About — ProGameStore</title>
-  <meta name="description" content="ProGameStore is the paid, multiplayer-first counterpart to FreeGameStore. Subscription-priced games with server-side state, cloud sync, and AI opponents." />
+  <meta name="description" content="Explore the ProGameStore catalogue." />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="About — ProGameStore" />
-  <meta property="og:description" content="ProGameStore is the paid, multiplayer-first counterpart to FreeGameStore. Subscription-priced games with server-side state, cloud sync, and AI opponents." />
+  <meta property="og:description" content="Explore the ProGameStore catalogue." />
   <meta property="og:url" content="https://progamestore.online/about" />
   <meta property="og:image" content="https://progamestore.online/icon-512.png?v=2026-11-18" />
   <meta name="twitter:card" content="summary_large_image" />
@@ -36,15 +36,15 @@
   <main class="container">
     <div class="page-header">
       <h1>About ProGameStore</h1>
-      <p>Premium multiplayer web games with server-side state, cloud sync, and the same brand-consistent shell as FreeGameStore. Subscription-priced.</p>
+      <p>Premium multiplayer web games with server-side state, cloud sync, and the same brand-consistent shell as FreeGameStore.</p>
     </div>
 
     <div class="page-content">
       <h2>What this is</h2>
-      <p>ProGameStore is a curated marketplace for browser games that legitimately need a backend &mdash; turn-based multiplayer, real-time lobbies, persistent worlds, server-side AI. Every game is a Progressive Web App; every game ships with the same UI shell as <a href="https://freegamestore.online" style="color: var(--accent); font-weight: 600;">FreeGameStore</a>; every game is subscription-priced with a transparent 10% platform commission.</p>
+      <p>ProGameStore is a curated marketplace for browser games that legitimately need a backend &mdash; turn-based multiplayer, real-time lobbies, persistent worlds, server-side AI. Every game is a Progressive Web App; every game ships with the same UI shell as <a href="https://freegamestore.online" style="color: var(--accent); font-weight: 600;">FreeGameStore</a>.</p>
 
       <h2>Why a paid tier exists</h2>
-      <p>Real-time multiplayer over WebSockets runs on Cloudflare Durable Objects. A popular multiplayer game with a thousand concurrent players burns ~$4,000/month in DO charges alone. The free tier on <a href="https://freegamestore.online" style="color: var(--accent); font-weight: 600;">FreeGameStore</a> doesn't try to absorb that cost; it ships single-player games only. ProGameStore is where the multiplayer story lives, and the subscription pays the bill.</p>
+      <p>Real-time multiplayer over WebSockets runs on Cloudflare Durable Objects. A popular multiplayer game with a thousand concurrent players burns ~$4,000/month in DO charges alone. ProGameStore focuses on multiplayer games.</p>
 
       <div class="principles">
         <div class="principle">
@@ -81,18 +81,16 @@
         <div class="comparison-col pro">
           <h4>ProGameStore</h4>
           <ul>
-            <li>Per-game subscription (e.g. $2/mo)</li>
             <li>Real-time multiplayer + persistent state</li>
             <li>Cloud save sync across devices</li>
             <li>Server-side AI opponents</li>
             <li>Curated catalog &mdash; quality-gated</li>
-            <li>7-day free trial on every game</li>
           </ul>
         </div>
       </div>
 
       <h2>How publishing works</h2>
-      <p>Game developers run <code>npx -y @progamestore/cli@latest init my-game</code> to scaffold from a template (turn-based, real-time, or 3D-persistent). The CLI ships a working Worker + Durable Object skeleton, the <code>useRooms()</code> client hook, and the same compliance gate as Free. <code>pgs publish</code> auto-provisions GitHub repo + Cloudflare Worker + DNS + Stripe Connect subscription. Developer sets the price; platform takes 10%.</p>
+      <p>Game developers run <code>npx -y @progamestore/cli@latest init my-game</code> to scaffold from a template (turn-based, real-time, or 3D-persistent). The CLI ships a working Worker + Durable Object skeleton, the <code>useRooms()</code> client hook, and the same compliance gate as Free. <code>pgs publish</code> auto-provisions GitHub repo + Cloudflare Worker + DNS.</p>
 
       <h2>Open?</h2>
       <p>The <em>platform</em> is open: <a href="https://github.com/progamestore-online/platform">progamestore-online/platform</a> (SDK + CLI + compliance, MIT). Individual games on Pro can be private &mdash; that's the developer's call. The Free side (FreeGameStore) requires MIT for every listed game; Pro doesn't.</p>

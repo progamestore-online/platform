@@ -43,8 +43,7 @@
         ...item,
         domain: parsed.domain,
         path: parsed.path,
-        hay:
-          `${item.id} ${item.name} ${item.description} ${item.category}`.toLowerCase(),
+        hay: `${item.id} ${item.name} ${item.description} ${item.category}`.toLowerCase(),
       }));
     }
   } catch (e) {
@@ -59,7 +58,11 @@
   }
 
   function esc(s) {
-    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    return String(s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
   }
   function buildCrossCard(item) {
     const a = document.createElement('a');

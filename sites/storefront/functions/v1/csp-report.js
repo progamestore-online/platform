@@ -28,7 +28,11 @@ export async function onRequestPost(context) {
       return new Response('Payload too large', { status: 413 });
     }
     let parsed;
-    try { parsed = JSON.parse(raw); } catch { parsed = { raw: raw.slice(0, 1000) }; }
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = { raw: raw.slice(0, 1000) };
+    }
     // Truncate for log readability. CF logs cap per line, so keep it tight.
     const summary = JSON.stringify(parsed).slice(0, 2000);
     const ua = context.request.headers.get('user-agent') || '';

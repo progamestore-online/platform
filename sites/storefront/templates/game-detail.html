@@ -4,11 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{{NAME}} | ProGameStore</title>
-  <meta name="description" content="Play {{NAME}} for free. {{DESCRIPTION}} No download, no account, works on any device." />
+  <meta name="description" content="Play {{NAME}}. {{DESCRIPTION}} No download, no account, works on any device." />
   <link rel="canonical" href="https://progamestore.online/games/{{ID}}.html" />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="{{NAME}} | ProGameStore" />
-  <meta property="og:description" content="Play {{NAME}} for free. {{DESCRIPTION}}" />
+  <meta property="og:description" content="Play {{NAME}}. {{DESCRIPTION}}" />
   <meta property="og:url" content="https://progamestore.online/games/{{ID}}.html" />
   <meta property="og:image" content="https://progamestore.online/icon-512.png?v=2026-11-18" />
   <meta name="twitter:card" content="summary_large_image" />
@@ -22,11 +22,6 @@
     "name": "{{NAME}}",
     "applicationCategory": "GameApplication",
     "operatingSystem": "Web",
-    "offers": {
-      "@type": "Offer",
-      "price": "0",
-      "priceCurrency": "USD"
-    },
     "description": "{{DESCRIPTION}}",
     "url": "{{APP_URL}}",
     "author": {
@@ -91,14 +86,6 @@
         {{VIEWPORT_BADGE}}
 
         <div class="app-meta">
-          <div class="app-meta-item">
-            <div class="label">Price</div>
-            <div class="value">{{PRICE_LABEL}}</div>
-          </div>
-          <div class="app-meta-item">
-            <div class="label">Trial</div>
-            <div class="value">{{TRIAL_LABEL}}</div>
-          </div>
           <div class="app-meta-item">
             <div class="label">Platform</div>
             <div class="value">Web (any device)</div>
@@ -207,7 +194,7 @@
     });
   </script>
   <script>
-  (function() {
+  (() => {
     var APP_ID = '{{ID}}';
     var STORE = 'games_pro';
     var API = 'https://api.freeappstore.online';
@@ -219,13 +206,13 @@
     var status = document.getElementById('rating-status');
 
     fetch(API + '/ratings?ids=' + STORE + ':' + APP_ID)
-      .then(function(r) { return r.json(); })
-      .then(function(data) {
+      .then((r) => r.json())
+      .then((data) => {
         var rating = data[STORE + ':' + APP_ID] || { up: 0, down: 0 };
         countUp.textContent = rating.up;
         countDown.textContent = rating.down;
       })
-      .catch(function() {});
+      .catch(() => {});
 
     var voted = localStorage.getItem(KEY);
     if (voted) {
@@ -250,11 +237,11 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: APP_ID, store: STORE, vote: dir })
-      }).catch(function() {});
+      }).catch(() => {});
     }
 
-    upBtn.addEventListener('click', function() { vote('up'); });
-    downBtn.addEventListener('click', function() { vote('down'); });
+    upBtn.addEventListener('click', () => { vote('up'); });
+    downBtn.addEventListener('click', () => { vote('down'); });
   })();
   </script>
 </body>
