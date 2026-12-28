@@ -28,6 +28,8 @@ export interface CreationRecord extends Record<string, string | number | null> {
   gameId: string;
   name: string;
   template: string;
+  description: string | null;
+  category: string | null;
   ownerId: string;
   state: CreationState;
   reserveStep: CreationStep;
@@ -38,7 +40,7 @@ export interface CreationRecord extends Record<string, string | number | null> {
   error: string | null;
 }
 
-const creationColumns = `creation_id AS creationId, game_id AS gameId, name, template,
+const creationColumns = `creation_id AS creationId, game_id AS gameId, name, template, description, category,
   owner_id AS ownerId, state, reserve_step AS reserveStep, repo_step AS repoStep,
   scaffold_step AS scaffoldStep, owner_step AS ownerStep, repo_id AS repoId, error`;
 
@@ -58,6 +60,15 @@ export class GameRegistry extends DurableObject {
     ctx.storage.sql.exec(
       `CREATE TABLE IF NOT EXISTS mcp_audit (user_id TEXT NOT NULL, action TEXT NOT NULL, outcome TEXT NOT NULL, created_at TEXT NOT NULL)`,
     );
+    for (const table of ['games', 'creations']) {
+      const fields = ctx.storage.sql
+        .exec<{ name: string }>(`PRAGMA table_info(${table})`)
+        .toArray();
+      for (const field of ['description', 'category']) {
+        if (!fields.some((column) => column.name === field))
+          ctx.storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${field} TEXT`);
+      }
+    }
     const columns = ctx.storage.sql
       .exec<{ name: string }>('PRAGMA table_info(mcp_audit)')
       .toArray();
@@ -74,13 +85,15 @@ export class GameRegistry extends DurableObject {
     gameId: string;
     name: string;
     template: string;
+    description?: string;
+    category?: string;
     ownerId: string;
   }): Promise<CreationRecord> {
     const rows = this.ctx.storage.sql
       .exec<CreationRecord>(
         `INSERT INTO creations
-        (creation_id, game_id, name, template, owner_id, state, reserve_step, repo_step, scaffold_step, owner_step)
-       SELECT ?, ?, ?, ?, ?, 'running', 'done', 'pending', 'pending', 'pending'
+        (creation_id, game_id, name, template, description, category, owner_id, state, reserve_step, repo_step, scaffold_step, owner_step)
+       SELECT ?, ?, ?, ?, ?, ?, ?, 'running', 'done', 'pending', 'pending', 'pending'
        WHERE NOT EXISTS (SELECT 1 FROM games WHERE id = ? COLLATE NOCASE)
           OR EXISTS (SELECT 1 FROM creations WHERE game_id = ? COLLATE NOCASE
                      AND owner_id = ? AND state = 'failed')
@@ -91,6 +104,8 @@ export class GameRegistry extends DurableObject {
         input.gameId,
         input.name,
         input.template,
+        input.description ?? null,
+        input.category ?? null,
         input.ownerId,
         input.gameId,
         input.gameId,
@@ -105,6 +120,8 @@ export class GameRegistry extends DurableObject {
     gameId: string;
     name: string;
     template: string;
+    description?: string;
+    category?: string;
     ownerId: string;
   }): Promise<CreationRecord> {
     // Schedule first so a failed alarm write cannot leave a permanently running reservation.
@@ -188,14 +205,16 @@ export class GameRegistry extends DurableObject {
           if (identity.id !== current.repoId) throw new Error('Repository identity changed');
           const rows = this.ctx.storage.sql
             .exec<GameRecord>(
-              `INSERT INTO games(id, name, repo, owner_id, state, created_at)
-             VALUES (?, ?, ?, ?, 'ready', ?) ON CONFLICT(id) DO NOTHING
+              `INSERT INTO games(id, name, repo, owner_id, state, created_at, description, category)
+             VALUES (?, ?, ?, ?, 'ready', ?, ?, ?) ON CONFLICT(id) DO NOTHING
              RETURNING id, name, repo, owner_id AS ownerId, state, created_at AS createdAt`,
               current.gameId,
               current.name,
               repo,
               current.ownerId,
               new Date().toISOString(),
+              record.description,
+              record.category,
             )
             .toArray();
           if (rows.length) return 'done';
@@ -290,6 +309,16 @@ export class GameRegistry extends DurableObject {
       )
       .toArray();
     if (!rows.length) throw new Error('Game ownership required');
+  }
+
+  async listPublishedGames(): Promise<
+    Array<{ id: string; name: string; description: string | null; category: string | null }>
+  > {
+    return this.ctx.storage.sql
+      .exec<{ id: string; name: string; description: string | null; category: string | null }>(
+        "SELECT id, name, description, category FROM games WHERE state = 'published' AND lower(id) NOT IN ('roblix', 'minecrast') ORDER BY id",
+      )
+      .toArray();
   }
 
   async listGames(): Promise<GameRecord[]> {

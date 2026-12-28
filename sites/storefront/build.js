@@ -13,128 +13,133 @@ const REGISTRY_PATH = process.env.FGS_REGISTRY_PATH
   ? path.resolve(process.env.FGS_REGISTRY_PATH)
   : path.join(ROOT, 'registry.json');
 
-// Read registry
-const registry = JSON.parse(fs.readFileSync(REGISTRY_PATH, 'utf8'));
-const games = registry.games;
+// Inventory refresh is opt-in until the MCP Worker is released.
+(async () => {
+  const { loadInventory } = require('./inventory.cjs');
+  // Read registry
+  const registry = JSON.parse(fs.readFileSync(REGISTRY_PATH, 'utf8'));
+  const games = await loadInventory(registry.games, {
+    url: PREVIEW || process.env.FGS_REGISTRY_PATH ? '' : process.env.PGS_INVENTORY_URL,
+    cachePath: process.env.PGS_INVENTORY_CACHE,
+  });
 
-// Registry shape validator — stop malformed/malicious entries at build time.
-const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
-const COLOR_RE = /^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
-const URL_RE = /^https:\/\/[a-z0-9.-]+\.progamestore\.online(?:\/.*)?$/;
-function safeText(s, max) {
-  return (
-    typeof s === 'string' &&
-    s.length > 0 &&
-    s.length <= max &&
-    !Array.from(s).some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
-  );
-}
-function validateRegistry(items) {
-  const errors = [];
-  const seenIds = new Set();
-  for (const g of items) {
-    if (!g.id || !ID_RE.test(g.id)) errors.push(`bad id: ${JSON.stringify(g.id)}`);
-    else if (seenIds.has(g.id)) errors.push(`duplicate id: ${JSON.stringify(g.id)}`);
-    else seenIds.add(g.id);
-    if (!safeText(g.name, 80))
-      errors.push(`${g.id}: name must be 1-80 chars without control chars`);
-    if (!g.appUrl || !URL_RE.test(g.appUrl))
-      errors.push(
-        `${g.id}: appUrl must be https://*.progamestore.online, got ${JSON.stringify(g.appUrl)}`,
-      );
-    if (g.iconBg && !COLOR_RE.test(g.iconBg))
-      errors.push(`${g.id}: iconBg must be a #hex color, got ${JSON.stringify(g.iconBg)}`);
-    if (g.category != null && !safeText(g.category, 80))
-      errors.push(`${g.id}: bad category ${JSON.stringify(g.category)}`);
-    if (g.description != null && !safeText(g.description, 500))
-      errors.push(`${g.id}: description must be 1-500 chars without control chars`);
-    if (g.developer != null && !safeText(g.developer, 60))
-      errors.push(`${g.id}: bad developer ${JSON.stringify(g.developer)}`);
-    if (g.author != null && !safeText(g.author, 60))
-      errors.push(`${g.id}: bad author ${JSON.stringify(g.author)}`);
-    if (
-      g.repo != null &&
-      (typeof g.repo !== 'string' || g.repo.length > 100 || !/^[\w.-]+\/[\w.-]+$/.test(g.repo))
-    ) {
-      errors.push(`${g.id}: repo must be "owner/name", got ${JSON.stringify(g.repo)}`);
+  // Registry shape validator — stop malformed/malicious entries at build time.
+  const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
+  const COLOR_RE = /^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+  const URL_RE = /^https:\/\/[a-z0-9.-]+\.progamestore\.online(?:\/.*)?$/;
+  function safeText(s, max) {
+    return (
+      typeof s === 'string' &&
+      s.length > 0 &&
+      s.length <= max &&
+      !Array.from(s).some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
+    );
+  }
+  function validateRegistry(items) {
+    const errors = [];
+    const seenIds = new Set();
+    for (const g of items) {
+      if (!g.id || !ID_RE.test(g.id)) errors.push(`bad id: ${JSON.stringify(g.id)}`);
+      else if (seenIds.has(g.id)) errors.push(`duplicate id: ${JSON.stringify(g.id)}`);
+      else seenIds.add(g.id);
+      if (!safeText(g.name, 80))
+        errors.push(`${g.id}: name must be 1-80 chars without control chars`);
+      if (!g.appUrl || !URL_RE.test(g.appUrl))
+        errors.push(
+          `${g.id}: appUrl must be https://*.progamestore.online, got ${JSON.stringify(g.appUrl)}`,
+        );
+      if (g.iconBg && !COLOR_RE.test(g.iconBg))
+        errors.push(`${g.id}: iconBg must be a #hex color, got ${JSON.stringify(g.iconBg)}`);
+      if (g.category != null && !safeText(g.category, 80))
+        errors.push(`${g.id}: bad category ${JSON.stringify(g.category)}`);
+      if (g.description != null && !safeText(g.description, 500))
+        errors.push(`${g.id}: description must be 1-500 chars without control chars`);
+      if (g.developer != null && !safeText(g.developer, 60))
+        errors.push(`${g.id}: bad developer ${JSON.stringify(g.developer)}`);
+      if (g.author != null && !safeText(g.author, 60))
+        errors.push(`${g.id}: bad author ${JSON.stringify(g.author)}`);
+      if (
+        g.repo != null &&
+        (typeof g.repo !== 'string' || g.repo.length > 100 || !/^[\w.-]+\/[\w.-]+$/.test(g.repo))
+      ) {
+        errors.push(`${g.id}: repo must be "owner/name", got ${JSON.stringify(g.repo)}`);
+      }
+    }
+    if (errors.length) {
+      console.error('Registry validation failed:\n  - ' + errors.join('\n  - '));
+      process.exit(1);
     }
   }
-  if (errors.length) {
-    console.error('Registry validation failed:\n  - ' + errors.join('\n  - '));
-    process.exit(1);
+  validateRegistry(games);
+
+  // Read templates
+  const indexTemplate = fs.readFileSync(path.join(ROOT, 'templates', 'index.html'), 'utf8');
+  const detailTemplate = fs.readFileSync(path.join(ROOT, 'templates', 'game-detail.html'), 'utf8');
+
+  // Helper: format category label (brain-training -> Brain Training)
+  function categoryLabel(cat) {
+    return cat
+      .split('-')
+      .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+      .join(' ');
   }
-}
-validateRegistry(games);
 
-// Read templates
-const indexTemplate = fs.readFileSync(path.join(ROOT, 'templates', 'index.html'), 'utf8');
-const detailTemplate = fs.readFileSync(path.join(ROOT, 'templates', 'game-detail.html'), 'utf8');
+  // Helper: type label
+  function typeLabel(type) {
+    return type === 'standalone' ? 'Standalone (works offline)' : 'Connected (requires internet)';
+  }
 
-// Helper: format category label (brain-training -> Brain Training)
-function categoryLabel(cat) {
-  return cat
-    .split('-')
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-    .join(' ');
-}
+  function escapeHtml(s) {
+    return String(s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
 
-// Helper: type label
-function typeLabel(type) {
-  return type === 'standalone' ? 'Standalone (works offline)' : 'Connected (requires internet)';
-}
+  // A production build must start with an empty output directory.
+  if (!PREVIEW && fs.existsSync(DIST) && fs.readdirSync(DIST).length > 0) {
+    throw new Error('Production output directory must be empty');
+  }
 
-function escapeHtml(s) {
-  return String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+  // Ensure dist directories exist
+  fs.mkdirSync(path.join(DIST, 'games'), { recursive: true });
 
-// A production build must start with an empty output directory.
-if (!PREVIEW && fs.existsSync(DIST) && fs.readdirSync(DIST).length > 0) {
-  throw new Error('Production output directory must be empty');
-}
+  // --- Generate index.html ---
 
-// Ensure dist directories exist
-fs.mkdirSync(path.join(DIST, 'games'), { recursive: true });
-
-// --- Generate index.html ---
-
-// Build game cards — compact letter-badge layout, Figma 2026
-const gameCards = games
-  .map((game) => {
-    const iconBg = escapeHtml(game.iconBg || '#9333ea');
-    return `        <article class="game-card" data-category="${escapeHtml(game.category)}" data-title="${escapeHtml(game.name.toLowerCase())}" data-description="${escapeHtml(game.description.toLowerCase())}">
+  // Build game cards — compact letter-badge layout, Figma 2026
+  const gameCards = games
+    .map((game) => {
+      const iconBg = escapeHtml(game.iconBg || '#9333ea');
+      return `        <article class="game-card" data-category="${escapeHtml(game.category)}" data-title="${escapeHtml(game.name.toLowerCase())}" data-description="${escapeHtml(game.description.toLowerCase())}">
           <a class="game-card-info" href="/games/${escapeHtml(game.id)}.html">
             <span class="game-icon" style="background: ${iconBg}" aria-hidden="true">${escapeHtml(game.name.charAt(0).toUpperCase())}</span>
             <span class="game-card-copy"><span class="game-title">${escapeHtml(game.name)}</span><span class="game-category">${escapeHtml(categoryLabel(game.category))}</span><span class="game-description">${escapeHtml(game.description)}</span></span>
           </a>
           <a href="${escapeHtml(game.appUrl)}" target="_blank" rel="noopener" class="play-link" aria-label="Play ${escapeHtml(game.name)} (opens in a new tab)">Play</a>
         </article>`;
-  })
-  .join('\n\n');
+    })
+    .join('\n\n');
 
-// SHA-256 of the inline no-flash theme bootstrap so CSP can whitelist it
-// without 'unsafe-inline'. The bootstrap is the first <script> inside <head>.
-const inlineScriptMatch = indexTemplate.match(/<head>[\s\S]*?<script>([\s\S]*?)<\/script>/);
-if (!inlineScriptMatch) {
-  console.error('Could not locate the inline bootstrap <script> for CSP hashing');
-  process.exit(1);
-}
-const inlineScriptHash =
-  'sha256-' + crypto.createHash('sha256').update(inlineScriptMatch[1]).digest('base64');
+  // SHA-256 of the inline no-flash theme bootstrap so CSP can whitelist it
+  // without 'unsafe-inline'. The bootstrap is the first <script> inside <head>.
+  const inlineScriptMatch = indexTemplate.match(/<head>[\s\S]*?<script>([\s\S]*?)<\/script>/);
+  if (!inlineScriptMatch) {
+    console.error('Could not locate the inline bootstrap <script> for CSP hashing');
+    process.exit(1);
+  }
+  const inlineScriptHash =
+    'sha256-' + crypto.createHash('sha256').update(inlineScriptMatch[1]).digest('base64');
 
-const indexHtml = indexTemplate
-  .replaceAll('{{INLINE_SCRIPT_HASH}}', inlineScriptHash)
-  .replaceAll('{{GAMES_GRID}}', gameCards)
-  .replaceAll('{{GAMES_COUNT}}', String(games.length));
+  const indexHtml = indexTemplate
+    .replaceAll('{{INLINE_SCRIPT_HASH}}', inlineScriptHash)
+    .replaceAll('{{GAMES_GRID}}', gameCards)
+    .replaceAll('{{GAMES_COUNT}}', String(games.length));
 
-// --- Generate game detail pages ---
-// Wrapped in async IIFE because this file is CJS (no top-level await).
+  // --- Generate game detail pages ---
+  // Wrapped in async IIFE because this file is CJS (no top-level await).
 
-(async () => {
   fs.writeFileSync(path.join(DIST, 'index.html'), indexHtml);
 
   games.forEach((game) => {

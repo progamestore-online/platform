@@ -39,6 +39,8 @@ export async function createGame(
       gameId: string;
       name: string;
       template: string;
+      description?: string;
+      category?: string;
       ownerId: string;
     }): Promise<{ creationId: string }>;
   },
@@ -65,6 +67,8 @@ export async function createGame(
       gameId: input.id,
       name: input.name,
       template: input.template,
+      description: input.description,
+      category: input.category,
       ownerId: userId as string,
     });
     return { dry_run: false, creation_id: creation.creationId };

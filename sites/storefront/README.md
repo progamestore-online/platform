@@ -42,3 +42,16 @@ The marketing repository publishes the live site using the platform commit in it
 - No quality dashboard yet (PGS doesn't have a scheduled auditor)
 - No leaderboard pages (per-game leaderboards live in the games themselves)
 - Catalogue search uses only the local registry
+
+
+### Published inventory
+
+After the MCP Worker is deployed, set `PGS_INVENTORY_URL` to its public
+`https://mcp.progamestore.online/v1/published-games` endpoint and set
+`PGS_INVENTORY_CACHE` to a writable file persisted between production builds.
+The first configured build requires the endpoint to be available; later builds
+use the last successful inventory if it is unreachable. Preserve the cache between
+CI jobs and do not deploy a failed build. With no URL, builds remain offline and
+use `registry.json`. Preview builds always remain offline. The marketing release
+workflow must be updated to persist the cache and rebuild regularly before this
+can update the live storefront automatically.

@@ -54,6 +54,8 @@ test('reservation stores a random creation id and all step state', async () => {
       gameId: input.gameId,
       name: input.name,
       template: input.template,
+      description: null,
+      category: null,
       ownerId: input.ownerId,
       state: 'running',
       reserveStep: 'done',
@@ -311,4 +313,22 @@ test('publishing changes only the owned game', async () => {
   assert.equal((await store.listGames())[0].state, 'ready');
   await store.publishGame('new-game', 'owner');
   assert.equal((await store.listGames())[0].state, 'published');
+});
+
+test('public inventory includes published games only and excludes restricted games', async () => {
+  const { store, db } = registry();
+  const insert = db.prepare(
+    'INSERT INTO games(id, name, repo, state, description, category) VALUES (?, ?, ?, ?, ?, ?)',
+  );
+  for (const [id, state] of [
+    ['fresh', 'published'],
+    ['draft', 'ready'],
+    ['minecrast', 'published'],
+    ['roblix', 'published'],
+  ])
+    insert.run(id, id, `progamestore-online/${id}`, state, 'A game', 'arcade');
+  assert.deepEqual(
+    (await store.listPublishedGames()).map((row) => ({ ...row })),
+    [{ id: 'fresh', name: 'fresh', description: 'A game', category: 'arcade' }],
+  );
 });

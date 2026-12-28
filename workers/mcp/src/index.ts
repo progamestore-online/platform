@@ -9,6 +9,7 @@ import { creationStatus } from './creation.js';
 import { withBoundedBody, withOriginPolicy, withRateLimits } from './guards.js';
 import { whoami } from './identity.js';
 import { MCP_ACCESS_TOKEN_TTL_SECONDS } from './oauth-config.js';
+import { publicInventory } from './public-inventory.js';
 import { audited } from './tools/audit.js';
 import { gameInfo, listGames, templates } from './tools/catalog.js';
 import { createGame } from './tools/create-game.js';
@@ -300,7 +301,11 @@ const provider = new OAuthProvider({
 export default {
   fetch: withOriginPolicy<Env>(
     withRateLimits<Env>(
-      withBoundedBody<Env>((request, env, ctx) => provider.fetch(request, env, ctx)),
+      withBoundedBody<Env>((request, env, ctx) =>
+        new URL(request.url).pathname === '/v1/published-games'
+          ? publicInventory(request, env.GAME_REGISTRY.get(env.GAME_REGISTRY.idFromName('games')))
+          : provider.fetch(request, env, ctx),
+      ),
     ),
   ),
 };
