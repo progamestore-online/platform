@@ -11,9 +11,9 @@
 (() => {
   // ---------- Mode tabs ----------
   (() => {
-    var aiWrap = document.getElementById('aiInputWrap');
-    var searchWrap = document.getElementById('searchInputWrap');
-    var aiInput = document.getElementById('ai-prompt');
+    const aiWrap = document.getElementById('aiInputWrap');
+    const searchWrap = document.getElementById('searchInputWrap');
+    const aiInput = document.getElementById('ai-prompt');
     if (!aiWrap || !searchWrap) return;
 
     document.querySelectorAll('.mode-tab').forEach((tab) => {
@@ -24,7 +24,7 @@
         });
         tab.classList.add('active');
         tab.setAttribute('aria-selected', 'true');
-        var mode = tab.dataset.mode;
+        const mode = tab.dataset.mode;
         if (mode === 'ai') {
           aiWrap.hidden = false;
           searchWrap.hidden = true;
@@ -32,7 +32,7 @@
         } else {
           aiWrap.hidden = true;
           searchWrap.hidden = false;
-          var sb = document.getElementById('storefront-search');
+          const sb = document.getElementById('storefront-search');
           if (sb) sb.focus();
         }
       });
@@ -42,11 +42,11 @@
       aiInput.addEventListener('keydown', (e) => {
         if (e.key !== 'Enter' || !aiInput.value.trim()) return;
         e.preventDefault();
-        var sb = document.getElementById('storefront-search');
+        const sb = document.getElementById('storefront-search');
         if (!sb) return;
         sb.value = aiInput.value;
         sb.dispatchEvent(new Event('input', { bubbles: true }));
-        var searchTab = document.querySelector('.mode-tab[data-mode="search"]');
+        const searchTab = document.querySelector('.mode-tab[data-mode="search"]');
         if (searchTab) searchTab.click();
       });
     }
@@ -66,24 +66,24 @@
 
   // ---------- Split-pane preview ----------
   (() => {
-    var pane = document.getElementById('previewPane');
+    const pane = document.getElementById('previewPane');
     if (!pane) return;
-    var SPLIT_MQ = window.matchMedia('(min-width: 1024px)');
-    var frame = document.getElementById('previewFrame');
-    var empty = document.getElementById('previewEmpty');
-    var title = document.getElementById('previewTitle');
-    var btnNewTab = document.getElementById('previewNewTab');
-    var btnAbout = document.getElementById('previewAbout');
-    var btnClose = document.getElementById('previewClose');
-    var btnFullscreen = document.getElementById('previewFullscreen');
-    var current = null;
-    var loadTimeout = null;
-    var loadToken = 0;
+    const SPLIT_MQ = window.matchMedia('(min-width: 1024px)');
+    const frame = document.getElementById('previewFrame');
+    const empty = document.getElementById('previewEmpty');
+    const title = document.getElementById('previewTitle');
+    const btnNewTab = document.getElementById('previewNewTab');
+    const btnAbout = document.getElementById('previewAbout');
+    const btnClose = document.getElementById('previewClose');
+    const btnFullscreen = document.getElementById('previewFullscreen');
+    let current = null;
+    let loadTimeout = null;
+    let loadToken = 0;
 
-    var emptyTitleEl = empty && empty.querySelector('.empty-title');
-    var emptyTipEl = empty && empty.querySelector('.empty-tip');
-    var ORIGINAL_EMPTY_TITLE = emptyTitleEl ? emptyTitleEl.textContent : '';
-    var ORIGINAL_EMPTY_TIP_HTML = emptyTipEl ? emptyTipEl.innerHTML : '';
+    const emptyTitleEl = empty && empty.querySelector('.empty-title');
+    const emptyTipEl = empty && empty.querySelector('.empty-tip');
+    const ORIGINAL_EMPTY_TITLE = emptyTitleEl ? emptyTitleEl.textContent : '';
+    const ORIGINAL_EMPTY_TIP_HTML = emptyTipEl ? emptyTipEl.innerHTML : '';
 
     /* SECURITY: the iframe loads game URLs under *.progamestore.online — all
      * first-party today. Sandbox allows same-origin + scripts because games need
@@ -121,14 +121,14 @@
     }
 
     function setTitle(name, url) {
-      var host = '';
+      let host = '';
       try {
         host = url ? new URL(url).host : '';
       } catch (e) {}
       title.innerHTML = '';
       title.appendChild(document.createTextNode(name || 'No game selected'));
       if (host) {
-        var hs = document.createElement('span');
+        const hs = document.createElement('span');
         hs.className = 'preview-host';
         hs.textContent = host;
         title.appendChild(hs);
@@ -137,7 +137,7 @@
 
     function setUrlParam(value) {
       try {
-        var u = new URL(window.location.href);
+        const u = new URL(window.location.href);
         if (value) u.searchParams.set('game', value);
         else u.searchParams.delete('game');
         history.replaceState(null, '', u.pathname + (u.search || '') + u.hash);
@@ -160,7 +160,7 @@
 
       // Pre-flight reachability — catches DNS / network errors that the
       // iframe load event misses (browsers fire `load` on their own error pages).
-      var token = ++loadToken;
+      const token = ++loadToken;
       fetch(meta.url, { method: 'GET', mode: 'no-cors', cache: 'no-store', credentials: 'omit' })
         .then(() => {
           if (token !== loadToken) return;
@@ -206,11 +206,11 @@
     }
 
     function cardMeta(card) {
-      var cta = card.querySelector('.app-cta');
-      var name = card.querySelector('.app-name');
-      var nameText = 'Game';
+      const cta = card.querySelector('.app-cta');
+      const name = card.querySelector('.app-name');
+      let nameText = 'Game';
       if (name) {
-        var n = name.firstChild;
+        let n = name.firstChild;
         while (n && n.nodeType !== Node.TEXT_NODE) n = n.nextSibling;
         nameText = (n && n.textContent.trim()) || name.textContent.trim();
       }
@@ -223,10 +223,10 @@
     }
 
     document.querySelectorAll('#apps-grid .app-card.compact').forEach((card) => {
-      var aboutUrl = card.dataset.about;
+      const aboutUrl = card.dataset.about;
       card.style.cursor = 'pointer';
       card.addEventListener('click', (e) => {
-        var onCta = !!e.target.closest('.app-cta');
+        const onCta = !!e.target.closest('.app-cta');
         if (SPLIT_MQ.matches) {
           e.preventDefault();
           loadInPane(cardMeta(card), card);
@@ -253,10 +253,10 @@
 
     // Deep link: ?game=<id> (also accept ?app= for cross-store URLs from FAS).
     try {
-      var params = new URLSearchParams(window.location.search);
-      var wantId = params.get('game') || params.get('app');
+      const params = new URLSearchParams(window.location.search);
+      const wantId = params.get('game') || params.get('app');
       if (wantId && SPLIT_MQ.matches) {
-        var match = document.querySelector(
+        const match = document.querySelector(
           '#apps-grid .app-card.compact[data-id="' + CSS.escape(wantId) + '"]',
         );
         if (match) loadInPane(cardMeta(match), match);

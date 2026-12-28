@@ -23,7 +23,12 @@ const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
 const COLOR_RE = /^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const URL_RE = /^https:\/\/[a-z0-9.-]+\.progamestore\.online(?:\/.*)?$/;
 function safeText(s, max) {
-  return typeof s === 'string' && s.length > 0 && s.length <= max && !/[\x00-\x1f\x7f]/.test(s);
+  return (
+    typeof s === 'string' &&
+    s.length > 0 &&
+    s.length <= max &&
+    !Array.from(s).some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
+  );
 }
 function validateRegistry(items) {
   const errors = [];
@@ -177,43 +182,15 @@ async function fetchGameHistory(repo) {
   }
 }
 
-// --- History cache (data/commit-history.json) ---
-//
-// CF Pages runs its own GitHub-integration build that doesn't have
-// GITHUB_TOKEN. Caching lets that no-token build still produce correct
-// output. The scheduled GH-Actions deploy refreshes the cache every 6h.
+// Pinned history is only consumed by the offline fixture build.
 const CACHE_PATH = path.join(ROOT, 'data', 'commit-history.json');
 
-function readCache() {
-  try {
-    return JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8'));
-  } catch {
-    return {};
-  }
-}
-
-function writeCache(cache) {
-  fs.mkdirSync(path.dirname(CACHE_PATH), { recursive: true });
-  fs.writeFileSync(CACHE_PATH, JSON.stringify(cache, null, 2) + '\n');
-}
-
 async function fetchAllHistories(games) {
-  const cache = readCache();
-  if (PREVIEW) return games.map((game) => cache[game.repo] || { meta: null, commits: null });
-  const histories = await Promise.all(
-    games.map(async (game) => {
-      const fresh = await fetchGameHistory(game.repo);
-      if (fresh.commits) {
-        cache[game.repo] = fresh;
-        return fresh;
-      }
-      const cached = cache[game.repo];
-      if (cached?.commits) return cached;
-      return fresh;
-    }),
-  );
-  writeCache(cache);
-  return histories;
+  if (PREVIEW) {
+    const cache = JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8'));
+    return games.map((game) => cache[game.repo] || { meta: null, commits: null });
+  }
+  return Promise.all(games.map((game) => fetchGameHistory(game.repo)));
 }
 
 function renderHistorySection(repo, history) {
@@ -271,6 +248,11 @@ function renderPublishedLine(history) {
   }
   if (parts.length === 0) return '';
   return `<p class="published-line">${parts.join(' &middot; ')}</p>`;
+}
+
+// A production build must start with an empty output directory.
+if (!PREVIEW && fs.existsSync(DIST) && fs.readdirSync(DIST).length > 0) {
+  throw new Error('Production output directory must be empty');
 }
 
 // Ensure dist directories exist
@@ -599,19 +581,6 @@ ${sitemapEntries.join('\n')}
     for (const f of fs.readdirSync(aiSrcDir)) {
       if (!f.endsWith('.html')) continue;
       fs.copyFileSync(path.join(aiSrcDir, f), path.join(aiDestDir, f));
-    }
-  }
-
-  // Auditor fixture under /audit-fixture/. Single static page with
-  // query-param-driven scenarios — see audit-fixture/index.html for the
-  // scenarios + their expected audit verdicts. Hosted same-origin so the
-  // /quality dashboard can iframe it without any CORS dance.
-  const fixtureSrcDir = path.join(ROOT, 'audit-fixture');
-  if (fs.existsSync(fixtureSrcDir)) {
-    const fixtureDestDir = path.join(DIST, 'audit-fixture');
-    fs.mkdirSync(fixtureDestDir, { recursive: true });
-    for (const f of fs.readdirSync(fixtureSrcDir)) {
-      fs.copyFileSync(path.join(fixtureSrcDir, f), path.join(fixtureDestDir, f));
     }
   }
 

@@ -7,7 +7,7 @@
   // ── Icon fallback (runs on every page) ──
   function bindIconFallback(img) {
     function fallback() {
-      var letter = (img.parentElement && img.parentElement.dataset.letter) || '?';
+      const letter = (img.parentElement && img.parentElement.dataset.letter) || '?';
       img.replaceWith(document.createTextNode(letter));
     }
     if (img.complete && img.naturalHeight === 0) fallback();
@@ -17,8 +17,8 @@
 
   // ── Theme: apply stored / preferred mode ──
   try {
-    var stored = localStorage.getItem('pgs-theme');
-    var preferDark = stored
+    const stored = localStorage.getItem('pgs-theme');
+    const preferDark = stored
       ? stored === 'dark'
       : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
     if (preferDark) document.documentElement.classList.add('dark');
@@ -26,9 +26,9 @@
 
   // ── Theme toggle button (skip if storefront already shipped one) ──
   if (!document.getElementById('themeToggle')) {
-    var headerC = document.querySelector('header .container');
+    const headerC = document.querySelector('header .container');
     if (headerC) {
-      var tt = document.createElement('button');
+      const tt = document.createElement('button');
       tt.id = 'themeToggle';
       tt.className = 'theme-toggle';
       tt.type = 'button';
@@ -41,11 +41,11 @@
     }
   }
   // Wire click on whichever toggle ended up in the DOM.
-  var themeBtn = document.getElementById('themeToggle');
+  const themeBtn = document.getElementById('themeToggle');
   if (themeBtn && !themeBtn.dataset.bound) {
     themeBtn.dataset.bound = '1';
     themeBtn.addEventListener('click', () => {
-      var isDark = document.documentElement.classList.toggle('dark');
+      const isDark = document.documentElement.classList.toggle('dark');
       try {
         localStorage.setItem('pgs-theme', isDark ? 'dark' : 'light');
       } catch (e) {}
@@ -53,20 +53,20 @@
   }
 
   // ── Mobile hamburger menu ──
-  var nav = document.querySelector('header nav');
-  var headerContainer = document.querySelector('header .container');
+  const nav = document.querySelector('header nav');
+  const headerContainer = document.querySelector('header .container');
   if (nav && headerContainer && !headerContainer.querySelector('.nav-toggle')) {
-    var btn = document.createElement('button');
+    const btn = document.createElement('button');
     btn.className = 'nav-toggle';
     btn.setAttribute('aria-label', 'Menu');
     btn.innerHTML = '&#9776;';
     headerContainer.appendChild(btn);
 
-    var overlay = document.createElement('div');
+    const overlay = document.createElement('div');
     overlay.className = 'nav-overlay';
     document.body.appendChild(overlay);
 
-    var closeBtn = document.createElement('button');
+    const closeBtn = document.createElement('button');
     closeBtn.className = 'nav-close';
     closeBtn.setAttribute('aria-label', 'Close menu');
     closeBtn.innerHTML = '&#10005;';
