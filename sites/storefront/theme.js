@@ -17,11 +17,11 @@
 
   // ── Theme: apply stored / preferred mode ──
   try {
-    const stored = localStorage.getItem('pgs-theme');
+    const stored = localStorage.getItem('stores-theme');
     const preferDark = stored
       ? stored === 'dark'
       : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-    if (preferDark) document.documentElement.classList.add('dark');
+    document.documentElement.dataset.theme = preferDark ? 'dark' : 'light';
   } catch (e) {}
 
   // ── Theme toggle button (skip if storefront already shipped one) ──
@@ -45,9 +45,10 @@
   if (themeBtn && !themeBtn.dataset.bound) {
     themeBtn.dataset.bound = '1';
     themeBtn.addEventListener('click', () => {
-      const isDark = document.documentElement.classList.toggle('dark');
+      const isDark = document.documentElement.dataset.theme !== 'dark';
+      document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
       try {
-        localStorage.setItem('pgs-theme', isDark ? 'dark' : 'light');
+        localStorage.setItem('stores-theme', isDark ? 'dark' : 'light');
       } catch (e) {}
     });
   }
