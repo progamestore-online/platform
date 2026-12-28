@@ -1,4 +1,4 @@
-﻿// Adapted from freegamestore-online/platform workers/mcp at 7e9e556130495e19bad34c2917dd598b7e154fc2 (MIT).
+// Adapted from freegamestore-online/platform workers/mcp at 7e9e556130495e19bad34c2917dd598b7e154fc2 (MIT).
 import type { OAuthHelpers } from '@cloudflare/workers-oauth-provider';
 import type { GameRegistry } from '../game-registry.js';
 import type { GuardEnv } from '../guards.js';

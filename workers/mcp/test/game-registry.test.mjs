@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';

@@ -74,12 +74,18 @@ importers:
       '@cloudflare/workers-oauth-provider':
         specifier: ^0.8.1
         version: 0.8.3
+      '@modelcontextprotocol/client':
+        specifier: 2.4.0
+        version: 2.4.0
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(@cfworker/json-schema@4.2.0)(zod@4.6.7)
+      '@modelcontextprotocol/server':
+        specifier: 2.4.0
+        version: 2.4.0
       agents:
         specifier: 0.33.0
-        version: 0.33.0(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.4.0)(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.2.0)(zod@4.6.7))(react@19.2.6)(rolldown@1.6.0)(vite@8.4.6(@types/node@22.19.19)(esbuild@0.28.2)(yaml@2.9.1))(zod@4.6.7)
+        version: 0.33.0(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.4.0)(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.2.0)(zod@4.6.7))(@modelcontextprotocol/server@2.4.0)(react@19.2.6)(rolldown@1.6.0)(vite@8.4.6(@types/node@22.19.19)(esbuild@0.28.2)(yaml@2.9.1))(zod@4.6.7)
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -692,6 +698,10 @@ packages:
     peerDependenciesMeta:
       '@cfworker/json-schema':
         optional: true
+
+  '@modelcontextprotocol/server@2.4.0':
+    resolution: {integrity: sha512-rgR9yxSaAJ+bcsi/XroT/S2AfPiIWloXAnrdfYSCms9ivVju0ishu/wW0J21Ho6+ZOR1r7RyeRbjiRuF87ix5Q==}
+    engines: {node: '>=20'}
 
   '@opentelemetry/api@1.10.0':
     resolution: {integrity: sha512-lMkyes8iHrG+mk6WH7X70MdCLI2RS0FwNBY1PyQ8UemaijE2m5mv5A0Niy3HtbYTFrgkUEQjFMXmSAk2hQDuPQ==}
@@ -2298,6 +2308,11 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
+  '@modelcontextprotocol/server@2.4.0':
+    dependencies:
+      '@modelcontextprotocol/core': 2.4.0
+      zod: 4.6.7
+
   '@opentelemetry/api@1.10.0': {}
 
   '@oxc-project/types@0.164.0': {}
@@ -2437,7 +2452,7 @@ snapshots:
       mime-types: 3.0.2
       negotiator: 1.1.0
 
-  agents@0.33.0(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.4.0)(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.2.0)(zod@4.6.7))(react@19.2.6)(rolldown@1.6.0)(vite@8.4.6(@types/node@22.19.19)(esbuild@0.28.2)(yaml@2.9.1))(zod@4.6.7):
+  agents@0.33.0(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.4.0)(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.2.0)(zod@4.6.7))(@modelcontextprotocol/server@2.4.0)(react@19.2.6)(rolldown@1.6.0)(vite@8.4.6(@types/node@22.19.19)(esbuild@0.28.2)(yaml@2.9.1))(zod@4.6.7):
     dependencies:
       '@babel/plugin-proposal-decorators': 8.1.7(@babel/core@8.1.9)
       '@cfworker/json-schema': 4.2.0
@@ -2454,6 +2469,7 @@ snapshots:
       zod: 4.6.7
     optionalDependencies:
       '@modelcontextprotocol/sdk': 1.32.2(@cfworker/json-schema@4.2.0)(zod@4.6.7)
+      '@modelcontextprotocol/server': 2.4.0
       react: 19.2.6
       vite: 8.4.6(@types/node@22.19.19)(esbuild@0.28.2)(yaml@2.9.1)
     transitivePeerDependencies:
