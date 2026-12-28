@@ -10,6 +10,7 @@ import { whoami } from './identity.js';
 import { MCP_ACCESS_TOKEN_TTL_SECONDS } from './oauth-config.js';
 import { audited } from './tools/audit.js';
 import { gameInfo, listGames, templates } from './tools/catalog.js';
+import { createGame } from './tools/create-game.js';
 import { deleteFile, listFiles, readFile, searchFiles, writeFiles } from './tools/game-files.js';
 import type { Env, McpProps } from './tools/registration.js';
 import { toolResult as result } from './tools/result.js';
@@ -75,6 +76,30 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
         await whoami(this.env.AUTH, this.props.token, this.props.sub, this.env.MCP_CREATOR_IDS)
       ).id;
     };
+    this.server.registerTool(
+      'create_game',
+      {
+        description: 'Plan a game creation with dry_run: true. Live creation is not available yet.',
+        inputSchema: {
+          id: z.string(),
+          name: z.string(),
+          description: z.string(),
+          category: z.string(),
+          template: z.enum(['template-realtime', 'template-turn-based', 'template-3d-persistent']),
+          dry_run: z.boolean(),
+        },
+      },
+      async (input) =>
+        result(async () =>
+          createGame(
+            input,
+            await identity(),
+            this.env.MCP_CREATOR_IDS,
+            registry,
+            this.env.GITHUB_TOKEN,
+          ),
+        ),
+    );
     this.server.registerTool(
       'write_files',
       {

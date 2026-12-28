@@ -26,6 +26,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm test
+      - run: printf "%s" "$GITHUB_SHA" > web/dist/pgs-build-id.txt
       - name: Deploy Worker
         run: pnpm exec wrangler deploy
         env:
@@ -36,3 +37,5 @@ jobs:
           sleep 10
           code=$(curl -sS -o /dev/null -w "%{http_code}" https://{{GAME_ID}}.progamestore.online/)
           test "$code" = "200"
+          build=$(curl -fsS -H "Cache-Control: no-cache" "https://{{GAME_ID}}.progamestore.online/pgs-build-id.txt?sha=$GITHUB_SHA")
+          test "$build" = "$GITHUB_SHA"
