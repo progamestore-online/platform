@@ -6,7 +6,7 @@
  *   topbars). The compliance suite enforces brand fonts and CSS tokens; the
  *   topbar is the next leak.
  * - Games must **fit the viewport** (no scrolling). GameShell hard-locks
- *   layout to 100svh and prevents overflow on the wrapper, so a game can't
+ *   layout to the viewport and prevents overflow on the wrapper, so a game can't
  *   accidentally introduce vertical / horizontal scroll.
  *
  * What you get:

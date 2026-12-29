@@ -8,6 +8,8 @@ export interface GameShellProps {
    * above the play area in a fixed-height row.
    */
   topbar?: ReactNode;
+  /** Let the game handle the bottom safe-area inset itself. Default: false. */
+  handlesBottomInset?: boolean;
   /** The game itself. Sized to fill the remaining viewport. */
   children: ReactNode;
 }
@@ -16,16 +18,17 @@ export interface GameShellProps {
  * Brand-consistent layout for a game.
  *
  * Hard guarantees:
- *   - Outer wrapper is exactly 100svh tall, full-width — no body scroll.
+ *   - Outer wrapper fills the visible viewport — no body scroll.
  *   - The play area fills whatever's left after the topbar — never larger.
  *   - `overflow: hidden` on the wrapper means a game's internal overflow
  *     can't bleed out and create document-level scroll.
  *
- * Why 100svh (small viewport units) and not 100vh: on iOS Safari, 100vh
- * includes the URL bar's hidden area, which lets content overflow when
- * the bar reveals. 100svh stays equal to the *visible* viewport.
  */
-export function GameShell({ topbar, children }: GameShellProps): React.JSX.Element {
+export function GameShell({
+  topbar,
+  children,
+  handlesBottomInset = false,
+}: GameShellProps): React.JSX.Element {
   return (
     <SoundProvider>
       <div
@@ -34,14 +37,14 @@ export function GameShell({ topbar, children }: GameShellProps): React.JSX.Eleme
           inset: 0,
           display: 'flex',
           flexDirection: 'column',
-          background: 'var(--paper)',
+          background: 'var(--bg, var(--paper))',
           color: 'var(--ink)',
           overflow: 'hidden',
-          // 100svh handles iOS URL-bar height changes correctly.
-          height: '100svh',
           boxSizing: 'border-box',
-          paddingBottom: 'env(safe-area-inset-bottom, 0px)',
-          width: '100vw',
+          paddingTop: 'env(safe-area-inset-top, 0px)',
+          paddingRight: 'env(safe-area-inset-right, 0px)',
+          paddingBottom: handlesBottomInset ? 0 : 'env(safe-area-inset-bottom, 0px)',
+          paddingLeft: 'env(safe-area-inset-left, 0px)',
           // Games are touch-first — prevent text selection, long-press menus,
           // and the 300ms tap delay that makes games feel sluggish.
           WebkitUserSelect: 'none',
