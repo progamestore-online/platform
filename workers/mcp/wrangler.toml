@@ -2,7 +2,7 @@
 name = "progamestore-mcp"
 main = "src/index.ts"
 compatibility_date = "2025-04-01"
-compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public", "fetch_redirect_error"]
 [vars]
 AUTH_BASE = "https://auth.progamestore.online"
 [[routes]]
