@@ -1,6 +1,7 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
+import test from 'node:test';
 import { callDesign } from '../src/tools/creative-assets.ts';
+
 test('creative RPC restricts routing and passes only authenticated identity', async () => {
   const calls = [],
     env = {
