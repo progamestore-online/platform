@@ -45,6 +45,44 @@ async function github(
   return response.json();
 }
 
+export async function checkTemplateReady(
+  owner: string,
+  repo: string,
+  token: string | undefined,
+  fetcher: typeof fetch = fetch,
+): Promise<{ ready: boolean; reason?: string }> {
+  if (
+    owner !== 'progamestore-online' ||
+    !['template-realtime', 'template-turn-based', 'template-3d-persistent'].includes(repo)
+  )
+    return { ready: false, reason: 'Unknown source template' };
+  if (!token) return { ready: false, reason: 'GitHub access unavailable for template check' };
+  try {
+    const response = await fetcher(`https://api.github.com/repos/${owner}/${repo}`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'progamestore-mcp',
+      },
+      redirect: 'error',
+    });
+    if (!response.ok)
+      return {
+        ready: false,
+        reason: `Unable to read GitHub template ${owner}/${repo} (HTTP ${response.status})`,
+      };
+    const metadata = (await response.json()) as { is_template?: unknown };
+    if (metadata?.is_template !== true)
+      return {
+        ready: false,
+        reason: `GitHub repository ${owner}/${repo} is not enabled as a template; ask an administrator to enable the Template repository setting`,
+      };
+    return { ready: true };
+  } catch {
+    return { ready: false, reason: `Unable to read GitHub template ${owner}/${repo}` };
+  }
+}
+
 export async function listRepoFiles(repo: string, token?: string): Promise<string[]> {
   validateRepo(repo);
   const data = (await github(token, `repos/${repo}/git/trees/HEAD?recursive=1`)) as {

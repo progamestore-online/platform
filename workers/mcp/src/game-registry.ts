@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { renderCreationFiles, runCreation } from './creation.js';
+import { renderCreationFiles, retryRepositoryInitialization, runCreation } from './creation.js';
 import {
   commitCreationFiles,
   createRepositoryFromTemplate,
@@ -11,6 +11,7 @@ import {
 } from './github.js';
 import { type GitHubCredentialEnv, githubToken } from './github-app.js';
 import type { Template } from './scaffold.js';
+import type { ReleaseReceipt, ReleaseState } from './trusted-release.js';
 
 export interface GameRecord extends Record<string, string | null> {
   id: string;
@@ -57,6 +58,10 @@ export class GameRegistry extends DurableObject {
       name TEXT NOT NULL, template TEXT NOT NULL, owner_id TEXT NOT NULL,
       state TEXT NOT NULL, reserve_step TEXT NOT NULL, repo_step TEXT NOT NULL,
       scaffold_step TEXT NOT NULL, owner_step TEXT NOT NULL, repo_id INTEGER, error TEXT
+    )`);
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS trusted_releases (
+      game_id TEXT PRIMARY KEY, phase TEXT NOT NULL, artifact_sha TEXT,
+      deployment_id TEXT, deployed_at TEXT, error TEXT
     )`);
     ctx.storage.sql.exec(
       `CREATE TABLE IF NOT EXISTS mcp_audit (user_id TEXT NOT NULL, action TEXT NOT NULL, outcome TEXT NOT NULL, created_at TEXT NOT NULL)`,
@@ -166,36 +171,50 @@ export class GameRegistry extends DurableObject {
         },
         ensureScaffold: async (current) => {
           const repoToken = await githubToken(env, current.gameId, fetch, Date.now(), 'scaffold');
-          const identity = await readGithubRepository(repo, repoToken);
-          if (identity.id !== current.repoId) throw new Error('Repository identity changed');
-          if (await hasCreationCommit(repo, current.creationId, repoToken)) return 'already';
-          const paths = await listRepoFiles(repo, repoToken);
-          const required = [
-            'package.json',
-            'web/package.json',
-            'web/index.html',
-            'web/src/App.tsx',
-            'CLAUDE.md',
-            'LICENSE',
-          ];
-          const source: Record<string, string> = {};
-          for (const path of required) {
-            const file = await readRepoFile(repo, path, repoToken);
-            if (file.encoding !== 'utf-8') throw new Error('Template file is not UTF-8 text');
-            source[path] = file.content;
-          }
-          const rendered = renderCreationFiles(
-            source,
-            current.gameId,
-            current.name,
-            current.template as Template,
-          );
-          if (!paths.includes('.github/workflows/ci.yml'))
-            delete rendered['.github/workflows/ci.yml'];
-          const changes = Object.entries(rendered).map(([path, content]) => ({ path, content }));
           if (current.repoId === null) throw new Error('Missing repository identity');
-          await commitCreationFiles(repo, current.repoId, changes, repoToken, current.creationId);
-          return 'done';
+          return retryRepositoryInitialization(
+            current.repoId,
+            () => readGithubRepository(repo, repoToken),
+            async () => {
+              if (await hasCreationCommit(repo, current.creationId, repoToken)) return 'already';
+              const paths = await listRepoFiles(repo, repoToken);
+              const required = [
+                'package.json',
+                'web/package.json',
+                'web/index.html',
+                'web/src/App.tsx',
+                'CLAUDE.md',
+                'LICENSE',
+              ];
+              const source: Record<string, string> = {};
+              for (const path of required) {
+                const file = await readRepoFile(repo, path, repoToken);
+                if (file.encoding !== 'utf-8') throw new Error('Template file is not UTF-8 text');
+                source[path] = file.content;
+              }
+              const rendered = renderCreationFiles(
+                source,
+                current.gameId,
+                current.name,
+                current.template as Template,
+              );
+              if (!paths.includes('.github/workflows/ci.yml'))
+                delete rendered['.github/workflows/ci.yml'];
+              const changes = Object.entries(rendered).map(([path, content]) => ({
+                path,
+                content,
+              }));
+              if (current.repoId === null) throw new Error('Missing repository identity');
+              await commitCreationFiles(
+                repo,
+                current.repoId,
+                changes,
+                repoToken,
+                current.creationId,
+              );
+              return 'done';
+            },
+          );
         },
         ensureOwner: async (current) => {
           const identity = await readGithubRepository(
@@ -272,6 +291,88 @@ export class GameRegistry extends DurableObject {
     if (!rows.length) throw new Error('Unknown creation');
   }
 
+  async getRelease(gameId: string): Promise<ReleaseState | null> {
+    const row = this.ctx.storage.sql
+      .exec<{
+        gameId: string;
+        ownerId: string;
+        repo: string;
+        template: string;
+        repoId: number;
+        phase: 'CREATED' | 'DEPLOYING' | 'DEPLOYED';
+        artifactSha: string | null;
+        deploymentId: string | null;
+        deployedAt: string | null;
+        error: string | null;
+      }>(
+        `SELECT c.game_id AS gameId, c.owner_id AS ownerId, g.repo, c.template, c.repo_id AS repoId,
+      COALESCE(r.phase, 'CREATED') AS phase, r.artifact_sha AS artifactSha,
+      r.deployment_id AS deploymentId, r.deployed_at AS deployedAt, r.error
+      FROM creations c JOIN games g ON g.id = c.game_id AND g.owner_id = c.owner_id
+      LEFT JOIN trusted_releases r ON r.game_id = c.game_id
+      WHERE c.game_id = ? AND c.owner_step IN ('done', 'already') AND c.repo_id IS NOT NULL`,
+        gameId,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    const receipt: ReleaseReceipt | null =
+      row.phase === 'DEPLOYED' && row.artifactSha && row.deploymentId && row.deployedAt
+        ? {
+            sha: row.artifactSha,
+            deploymentId: row.deploymentId,
+            deployedAt: row.deployedAt,
+            source: 'automatic',
+          }
+        : null;
+    return { ...row, receipt };
+  }
+
+  async beginRelease(gameId: string, ownerId: string, sha: string): Promise<boolean> {
+    const target = await this.getRelease(gameId);
+    if (!target || target.ownerId !== ownerId) return false;
+    const rows = this.ctx.storage.sql
+      .exec(
+        `INSERT INTO trusted_releases(game_id, phase, artifact_sha)
+      VALUES (?, 'DEPLOYING', ?) ON CONFLICT(game_id) DO UPDATE SET phase = 'DEPLOYING',
+      artifact_sha = excluded.artifact_sha, deployment_id = NULL, deployed_at = NULL, error = NULL
+      WHERE trusted_releases.phase != 'DEPLOYING' OR trusted_releases.artifact_sha = excluded.artifact_sha RETURNING game_id`,
+        gameId,
+        sha,
+      )
+      .toArray();
+    return rows.length === 1;
+  }
+
+  async finishRelease(gameId: string, sha: string, receipt: ReleaseReceipt): Promise<void> {
+    if (
+      receipt.sha !== sha ||
+      receipt.source !== 'automatic' ||
+      !receipt.deploymentId ||
+      !Number.isFinite(Date.parse(receipt.deployedAt))
+    )
+      throw new Error('Invalid release receipt');
+    const rows = this.ctx.storage.sql
+      .exec(
+        `UPDATE trusted_releases SET phase = 'DEPLOYED', deployment_id = ?, deployed_at = ?, error = NULL
+      WHERE game_id = ? AND phase = 'DEPLOYING' AND artifact_sha = ? RETURNING game_id`,
+        receipt.deploymentId,
+        receipt.deployedAt,
+        gameId,
+        sha,
+      )
+      .toArray();
+    if (!rows.length) throw new Error('Release state changed');
+  }
+
+  async failRelease(gameId: string, sha: string): Promise<void> {
+    this.ctx.storage.sql.exec(
+      `UPDATE trusted_releases SET phase = 'CREATED', error = 'Trusted deployment failed'
+      WHERE game_id = ? AND phase = 'DEPLOYING' AND artifact_sha = ?`,
+      gameId,
+      sha,
+    );
+  }
+
   async addAudit(
     userId: string,
     action: string,
@@ -300,12 +401,13 @@ export class GameRegistry extends DurableObject {
       .toArray();
   }
 
-  async publishGame(id: string, ownerId: string): Promise<void> {
+  async publishGame(id: string, ownerId: string, sha: string): Promise<void> {
     const rows = this.ctx.storage.sql
       .exec(
-        "UPDATE games SET state = 'published' WHERE id = ? AND owner_id = ? RETURNING id",
+        "UPDATE games SET state = 'published' WHERE id = ? AND owner_id = ? AND EXISTS (SELECT 1 FROM trusted_releases r WHERE r.game_id = games.id AND r.phase = 'DEPLOYED' AND r.artifact_sha = ? AND r.deployment_id IS NOT NULL AND r.deployed_at IS NOT NULL) RETURNING id",
         id,
         ownerId,
+        sha,
       )
       .toArray();
     if (!rows.length) throw new Error('Game ownership required');

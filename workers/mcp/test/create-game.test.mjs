@@ -20,6 +20,10 @@ const input = {
 const registry = { listGames: async () => [] };
 const fetcher = async (url, options) => {
   assert.ok(!options.method || options.method === 'GET');
+  if (url.includes('/repos/progamestore-online/template-'))
+    return Response.json({ is_template: true });
+  if (url.includes('/repos/progamestore-online/template-'))
+    return Response.json({ is_template: true });
   if (url.includes('api.github.com')) return Response.json([]);
   return new Response(null, { status: 523 });
 };
@@ -69,7 +73,11 @@ test('refuses invalid, reserved, recorded, existing and answering IDs', async ()
   );
   await assert.rejects(
     run({}, registry, async (url) =>
-      url.includes('api.github.com') ? Response.json([]) : new Response('exists'),
+      url.includes('/repos/progamestore-online/template-')
+        ? Response.json({ is_template: true })
+        : url.includes('api.github.com')
+          ? Response.json([])
+          : new Response('exists'),
     ),
     /already answers/,
   );
@@ -96,6 +104,10 @@ test('refuses unreadable checks, non-creators and unconfirmed live creation', as
   );
   await assert.rejects(
     run({}, registry, async (url) => {
+      if (url.includes('/repos/progamestore-online/template-'))
+        return Response.json({ is_template: true });
+      if (url.includes('/repos/progamestore-online/template-'))
+        return Response.json({ is_template: true });
       if (url.includes('api.github.com')) return Response.json([]);
       if (url.includes('dns-query')) return Response.json({ Status: 0 });
       throw Error();
@@ -107,16 +119,36 @@ test('refuses unreadable checks, non-creators and unconfirmed live creation', as
 test('only specified Cloudflare errors mean an address is free', async () => {
   for (const status of [521, 522, 523, 530]) {
     const result = await run({}, registry, async (url) =>
-      url.includes('api.github.com') ? Response.json([]) : new Response(null, { status }),
+      url.includes('/repos/progamestore-online/template-')
+        ? Response.json({ is_template: true })
+        : url.includes('api.github.com')
+          ? Response.json([])
+          : new Response(null, { status }),
     );
     assert.equal(result.dry_run, true);
   }
   for (const status of [200, 404, 500, 520, 524]) {
     await assert.rejects(
       run({}, registry, async (url) =>
-        url.includes('api.github.com') ? Response.json([]) : new Response(null, { status }),
+        url.includes('/repos/progamestore-online/template-')
+          ? Response.json({ is_template: true })
+          : url.includes('api.github.com')
+            ? Response.json([])
+            : new Response(null, { status }),
       ),
       /already answers/,
     );
   }
+});
+
+test('dry-run checks the source template metadata', async () => {
+  await assert.rejects(
+    run({}, registry, async (url) =>
+      url.includes('/repos/progamestore-online/template-')
+        ? Response.json({ is_template: false })
+        : fetcher(url, {}),
+    ),
+    /not enabled as a template/,
+  );
+  assert.equal((await run()).dry_run, true);
 });

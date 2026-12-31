@@ -10,6 +10,9 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: c1089bfcc43c1c6c2aa89e584e86f0bc
       MCP_GITHUB_TOKEN: ${{ secrets.MCP_GITHUB_TOKEN }}
+      GITHUB_APP_ID: ${{ secrets.MCP_GH_APP_ID }}
+      GITHUB_APP_INSTALLATION_ID: ${{ secrets.MCP_GH_APP_INSTALLATION_ID }}
+      GITHUB_APP_PRIVATE_KEY: ${{ secrets.MCP_GH_APP_PRIVATE_KEY }}
       MCP_CREATOR_IDS: ${{ secrets.MCP_CREATOR_IDS }}
     steps:
       - uses: actions/checkout@v4
@@ -22,13 +25,24 @@ jobs:
       - run: pnpm --filter @progamestore/mcp build
       - name: Check required secrets
         run: |
-          for name in CLOUDFLARE_API_TOKEN MCP_GITHUB_TOKEN; do
+          for name in CLOUDFLARE_API_TOKEN; do
             if [ -z "${!name}" ]; then echo "::error::Missing secret: $name"; exit 1; fi
           done
+          # MCP_GITHUB_TOKEN is optional when all three MCP_GH_APP_* secrets are set.
+          if [ -n "$GITHUB_APP_ID$GITHUB_APP_INSTALLATION_ID$GITHUB_APP_PRIVATE_KEY" ]; then
+            for name in GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID GITHUB_APP_PRIVATE_KEY; do
+              if [ -z "${!name}" ]; then echo "::error::Incomplete GitHub App configuration: $name"; exit 1; fi
+            done
+          elif [ -z "$MCP_GITHUB_TOKEN" ]; then
+            echo "::error::Configure the GitHub App or MCP_GITHUB_TOKEN"; exit 1
+          fi
       - name: Set Worker secrets
         working-directory: workers/mcp
         run: |
-          printf '%s' "$MCP_GITHUB_TOKEN" | pnpm exec wrangler secret put GITHUB_TOKEN
+          if [ -n "$MCP_GITHUB_TOKEN" ]; then printf '%s' "$MCP_GITHUB_TOKEN" | pnpm exec wrangler secret put GITHUB_TOKEN; fi
+          for name in GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID GITHUB_APP_PRIVATE_KEY; do
+            if [ -n "${!name}" ]; then printf '%s' "${!name}" | pnpm exec wrangler secret put "$name"; fi
+          done
           if [ -n "$MCP_CREATOR_IDS" ]; then printf '%s' "$MCP_CREATOR_IDS" | pnpm exec wrangler secret put MCP_CREATOR_IDS; fi
       - name: Deploy Worker
         working-directory: workers/mcp

@@ -264,3 +264,36 @@ test('replacement preserves dollar sequences in names', () => {
   assert.equal(files.LICENSE, "Copyright $& $` $' $$");
   assert.equal(files['web/index.html'], '<title>$&amp; $` $&#39; $$</title>');
 });
+
+test('repository initialization retries conflicts against the same repository', async () => {
+  const { retryRepositoryInitialization } = await import('../src/creation.ts');
+  let attempts = 0;
+  let checks = 0;
+  const delays = [];
+  const result = await retryRepositoryInitialization(
+    123,
+    async () => {
+      checks++;
+      return { id: 123 };
+    },
+    async () => {
+      if (++attempts < 3) throw Error('GitHub request failed (409)');
+      return 'ready';
+    },
+    async (ms) => delays.push(ms),
+  );
+  assert.equal(result, 'ready');
+  assert.equal(checks, 3);
+  assert.deepEqual(delays, [2000, 4000]);
+  await assert.rejects(
+    retryRepositoryInitialization(
+      123,
+      async () => ({ id: 123 }),
+      async () => {
+        throw Error('GitHub request failed (409)');
+      },
+      async () => {},
+    ),
+    /after 5 attempts.*409/,
+  );
+});

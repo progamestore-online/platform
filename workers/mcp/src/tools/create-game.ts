@@ -1,4 +1,5 @@
 import type { GameRecord } from '../game-registry.js';
+import { checkTemplateReady } from '../github.js';
 import { requireCreator, requireWritePermission } from '../safety.js';
 import { renderScaffold, scaffoldFiles, type Template } from '../scaffold.js';
 
@@ -110,6 +111,8 @@ export async function createGame(
     throw new Error('Unable to check GitHub repositories');
   }
   if (found) throw new Error('Repository already exists');
+  const template = await checkTemplateReady('progamestore-online', input.template, token, fetcher);
+  if (!template.ready) throw new Error(template.reason);
   // Cloudflare's wildcard DNS means an unused address still resolves.
   let status: number;
   try {

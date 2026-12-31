@@ -104,6 +104,9 @@ test('publish requires owner and confirmation and only changes state for a curre
   let changes = 0;
   const store = {
     ...registry,
+    getRelease: async () => ({
+      receipt: { sha, source: 'automatic', deploymentId: 'd1', deployedAt: '2026-01-01T00:00:00Z' },
+    }),
     publishGame: async () => {
       changes++;
     },
@@ -160,6 +163,9 @@ test('publishing refuses when main changes during verification', async () => {
   let writes = 0;
   const store = {
     ...registry,
+    getRelease: async () => ({
+      receipt: { sha, source: 'automatic', deploymentId: 'd1', deployedAt: '2026-01-01T00:00:00Z' },
+    }),
     publishGame: async () => {
       writes++;
     },
@@ -194,6 +200,52 @@ test('publishing refuses when main changes during verification', async () => {
     );
     assert.equal(result.published, false);
     assert.equal(writes, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('manual and missing receipts block catalog publication', async () => {
+  const { publishGame } = await import('../src/tools/release.ts');
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url) =>
+    url.includes('/git/ref/')
+      ? Response.json({ object: { sha } })
+      : Response.json({
+          workflow_runs: [
+            {
+              id: 1,
+              head_sha: sha,
+              status: 'completed',
+              conclusion: 'success',
+              html_url: 'https://example.com/run',
+            },
+          ],
+        });
+  try {
+    for (const receipt of [
+      null,
+      { sha, source: 'manual', deploymentId: 'd', deployedAt: '2026-01-01T00:00:00Z' },
+    ]) {
+      const store = {
+        ...registry,
+        getRelease: async () => ({ receipt }),
+        publishGame: async () => {
+          throw Error('must not publish');
+        },
+      };
+      const result = await publishGame(
+        store,
+        'u',
+        'owned',
+        false,
+        true,
+        undefined,
+        'token',
+        async (url) => new Response(url.includes('pgs-build-id') ? sha : 'ok'),
+      );
+      assert.ok(result.missing.includes('verified automatic deployment receipt'));
+    }
   } finally {
     globalThis.fetch = original;
   }

@@ -175,6 +175,28 @@ export interface CreationOperations {
   ensureOwner(record: CreationProgress): Promise<'done' | 'already'>;
 }
 
+/** Retry initialization conflicts while checking the same persisted repository on each attempt. */
+export async function retryRepositoryInitialization<T>(
+  repositoryId: number,
+  readIdentity: () => Promise<{ id: number }>,
+  operation: () => Promise<T>,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+): Promise<T> {
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    try {
+      if ((await readIdentity()).id !== repositoryId)
+        throw new Error('Repository identity changed');
+      return await operation();
+    } catch (error) {
+      if (!(error instanceof Error) || !/\(409\)/.test(error.message)) throw error;
+      if (attempt === 5)
+        throw new Error('Repository initialization failed after 5 attempts (last status 409)');
+      await sleep(Math.min(2000 * 2 ** (attempt - 1), 30000));
+    }
+  }
+  throw new Error('Repository initialization failed');
+}
+
 /** Run one reserved creation, persisting each completed step and failing closed on uncertainty. */
 export async function runCreation(
   record: CreationProgress,

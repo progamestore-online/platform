@@ -309,9 +309,14 @@ test('publishing changes only the owned game', async () => {
   db.prepare(
     "INSERT INTO games(id, name, repo, owner_id, state) VALUES ('new-game', 'New', 'progamestore-online/new-game', 'owner', 'ready')",
   ).run();
-  await assert.rejects(store.publishGame('new-game', 'other'), /ownership/);
+  const sha = 'a'.repeat(40);
+  await assert.rejects(store.publishGame('new-game', 'other', sha), /ownership/);
+  await assert.rejects(store.publishGame('new-game', 'owner', sha), /ownership/);
+  db.prepare(
+    "INSERT INTO trusted_releases(game_id, phase, artifact_sha, deployment_id, deployed_at) VALUES (?, 'DEPLOYED', ?, 'd', '2026-01-01T00:00:00Z')",
+  ).run('new-game', sha);
   assert.equal((await store.listGames())[0].state, 'ready');
-  await store.publishGame('new-game', 'owner');
+  await store.publishGame('new-game', 'owner', sha);
   assert.equal((await store.listGames())[0].state, 'published');
 });
 
@@ -331,4 +336,37 @@ test('public inventory includes published games only and excludes restricted gam
     (await store.listPublishedGames()).map((row) => ({ ...row })),
     [{ id: 'fresh', name: 'fresh', description: 'A game', category: 'arcade' }],
   );
+});
+
+test('release checkpoints persist and publish requires a matching receipt', async () => {
+  const { store, db } = registry();
+  const record = await store.reserveCreation(input);
+  await store.updateCreation(record.creationId, {
+    state: 'complete',
+    reserveStep: 'done',
+    repoStep: 'done',
+    scaffoldStep: 'done',
+    ownerStep: 'done',
+    repoId: 123,
+    error: null,
+  });
+  db.prepare(
+    "INSERT INTO games(id, name, repo, owner_id, state) VALUES ('new-game', 'New', 'progamestore-online/new-game', 'owner', 'ready')",
+  ).run();
+  const sha = 'a'.repeat(40);
+  assert.equal((await store.getRelease('new-game')).phase, 'CREATED');
+  assert.equal(await store.beginRelease('new-game', 'owner', sha), true);
+  assert.equal((await store.getRelease('new-game')).phase, 'DEPLOYING');
+  await store.failRelease('new-game', sha);
+  assert.equal((await store.getRelease('new-game')).error, 'Trusted deployment failed');
+  assert.equal(await store.beginRelease('new-game', 'owner', sha), true);
+  await store.finishRelease('new-game', sha, {
+    sha,
+    deploymentId: 'd1',
+    deployedAt: '2026-01-01T00:00:00Z',
+    source: 'automatic',
+  });
+  assert.equal((await store.getRelease('new-game')).phase, 'DEPLOYED');
+  await assert.rejects(store.publishGame('new-game', 'owner', 'b'.repeat(40)));
+  await store.publishGame('new-game', 'owner', sha);
 });

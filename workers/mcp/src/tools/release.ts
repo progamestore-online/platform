@@ -1,5 +1,6 @@
 import { releaseFailure, releaseSnapshot } from '../github.js';
 import { requireGameOwner, requireWritePermission } from '../safety.js';
+import type { ReleaseState } from '../trusted-release.js';
 import { gameInfo, type Registry } from './catalog.js';
 
 export async function deployStatus(
@@ -45,7 +46,10 @@ export async function deployStatus(
 }
 
 export async function publishGame(
-  registry: Registry & { publishGame(id: string, ownerId: string): Promise<void> },
+  registry: Registry & {
+    publishGame(id: string, ownerId: string, sha: string): Promise<void>;
+    getRelease(id: string): Promise<ReleaseState | null>;
+  },
   userId: string,
   id: string,
   dryRun: boolean,
@@ -70,6 +74,15 @@ export async function publishGame(
         status.live === 'unknown' ? 'live address unknown' : 'live address does not serve release',
       );
   }
+  const receipt = (await registry.getRelease(id))?.receipt;
+  if (
+    !receipt ||
+    receipt.source !== 'automatic' ||
+    receipt.sha !== status.mainSha ||
+    !receipt.deploymentId ||
+    !Number.isFinite(Date.parse(receipt.deployedAt))
+  )
+    missing.push('verified automatic deployment receipt');
   const message = 'The store page does not list this game yet.';
   if (missing.length || dryRun) return { published: false, dryRun, missing, message, status };
   // Recheck external state immediately before the owner-checked state update.
@@ -91,6 +104,6 @@ export async function publishGame(
       status: latest,
     };
   }
-  await registry.publishGame(id, userId);
+  await registry.publishGame(id, userId, latest.mainSha);
   return { published: true, dryRun, missing: [], message, status: latest };
 }
