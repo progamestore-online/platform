@@ -13,6 +13,7 @@ import { publicInventory } from './public-inventory.js';
 import { audited } from './tools/audit.js';
 import { gameInfo, listGames, templates } from './tools/catalog.js';
 import { createGame } from './tools/create-game.js';
+import { callDesign, designReadInput, designWriteInput } from './tools/creative-assets.js';
 import { deleteFile, listFiles, readFile, searchFiles, writeFiles } from './tools/game-files.js';
 import { platformGuide, sdkReference } from './tools/guide.js';
 import type { Env, McpProps } from './tools/registration.js';
@@ -101,6 +102,33 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
         await whoami(this.env.AUTH, this.props.token, this.props.sub, this.env.MCP_CREATOR_IDS)
       ).id;
     };
+    this.server.registerTool(
+      'design_read',
+      {
+        description:
+          'Read a game creative asset schema, list your private drafts, or retrieve one exact draft. Influenca currently supports venue schema v1.',
+        inputSchema: designReadInput,
+        annotations,
+      },
+      async (input) => result(async () => callDesign(this.env, await identity(), input)),
+    );
+    this.server.registerTool(
+      'design_write',
+      {
+        description:
+          'Validate or save your private design draft in a game in real time. Read schema first, expected_revision 0 for new designs; edit requires current revision and full updated asset with revision incremented. Returns a private live preview URL. Does not publish.',
+        inputSchema: designWriteInput,
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      },
+      async (input) =>
+        result(async () => {
+          const user = await identity();
+          const work = () => callDesign(this.env, user, input, true);
+          return input.validate_only
+            ? work()
+            : audited(registry, user, 'design_write', work, { gameId: input.game_id });
+        }),
+    );
     this.server.registerTool(
       'create_game',
       {

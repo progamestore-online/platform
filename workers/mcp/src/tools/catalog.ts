@@ -19,7 +19,23 @@ export interface Registry {
 export async function listGames(registry: Registry): Promise<GameRecord[]> {
   const records = await registry.listGames();
   const fixedIds = new Set(fixedGames.map((game) => game.id));
-  return [...fixedGames, ...records.filter((game) => !fixedIds.has(game.id))].map((game) => ({
+  const legacyInfluenca: GameRecord[] = records.some((game) => game.id === 'influenca')
+    ? []
+    : [
+        {
+          id: 'influenca',
+          name: 'Influenca',
+          repo: 'progamestore-online/influenca',
+          ownerId: null,
+          state: 'unknown',
+          createdAt: null,
+        },
+      ];
+  return [
+    ...fixedGames,
+    ...legacyInfluenca,
+    ...records.filter((game) => !fixedIds.has(game.id)),
+  ].map((game) => ({
     ...game,
     state: typeof game.state === 'string' && game.state.trim() ? game.state : 'unknown',
   }));

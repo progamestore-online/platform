@@ -14,6 +14,10 @@ binding = "OAUTH_KV"
 [[services]]
 binding = "AUTH"
 service = "progamestore-auth"
+[[services]]
+binding = "INFLUENCA_CREATIVE"
+service = "proinfluenca"
+entrypoint = "CreativeAssets"
 [durable_objects]
 bindings = [{ name = "MCP_OBJECT", class_name = "PgsMcpAgent" }, { name = "GAME_REGISTRY", class_name = "GameRegistry" }]
 [[migrations]]

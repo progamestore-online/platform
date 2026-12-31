@@ -36,6 +36,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   game_quality: read('Get game quality report'),
   platform_guide: read('Read platform guide'),
   sdk_reference: read('Read SDK reference'),
+  design_read: read('Read private creative designs'),
+  design_write: write('Save private creative draft'),
   venue_asset_guide: read('Read 3D venue asset guide'),
   publish_venue_asset: write('Publish owned 3D venue revision'),
   list_files: read('List game files'),
