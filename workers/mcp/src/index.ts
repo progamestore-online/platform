@@ -18,6 +18,7 @@ import { platformGuide, sdkReference } from './tools/guide.js';
 import type { Env, McpProps } from './tools/registration.js';
 import { deployStatus, publishGame } from './tools/release.js';
 import { toolResult as result } from './tools/result.js';
+import { publishVenueAsset, venueAssetGuide } from './tools/venue-assets.js';
 
 export { GameRegistry } from './game-registry.js';
 
@@ -166,6 +167,40 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
           return dry_run
             ? work()
             : audited(registry, user, 'publish_game', work, { gameId: game_id });
+        }),
+    );
+    this.server.registerTool(
+      'venue_asset_guide',
+      {
+        description:
+          'Get the PGS venue asset schema, example geometry, limits and owner publication workflow.',
+        inputSchema: {},
+        annotations,
+      },
+      async () => result(async () => venueAssetGuide),
+    );
+    this.server.registerTool(
+      'publish_venue_asset',
+      {
+        description:
+          'Validate and append an immutable 3D venue revision to an owned game. Run dry_run first, then confirm with returned expected_manifest_sha. Returns a source commit; normal game release must still be verified.',
+        inputSchema: {
+          game_id: z.string(),
+          asset: z.record(z.string(), z.unknown()),
+          dry_run: z.boolean(),
+          confirm: z.boolean().optional(),
+          expected_manifest_sha: z.string().optional(),
+        },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+      },
+      async (input) =>
+        result(async () => {
+          const user = await identity();
+          const work = () =>
+            publishVenueAsset(registry, user, input, this.env.MCP_READ_ONLY, this.env.GITHUB_TOKEN);
+          return input.dry_run
+            ? work()
+            : audited(registry, user, 'publish_venue_asset', work, { gameId: input.game_id });
         }),
     );
     this.server.registerTool(

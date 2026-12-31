@@ -106,6 +106,67 @@ export async function readRepoFile(
   return { encoding: 'base64', content, size: data.size, sizeLimit: MAX_FILE_SIZE };
 }
 
+/** Compare-and-swap a single existing text asset. The Contents API requires
+ * its current blob SHA; a concurrent publisher gets a conflict, never a merge
+ * that silently overwrites another creator's manifest. */
+export async function readVersionedText(
+  repo: string,
+  path: string,
+  token?: string,
+): Promise<{ sha: string; content: string }> {
+  validateRepo(repo);
+  validatePath(path);
+  if (!(await listRepoFiles(repo, token)).includes(path))
+    throw new Error('Asset manifest unavailable');
+  const file = (await github(
+    token,
+    `repos/${repo}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=main`,
+  )) as { sha?: unknown; type?: unknown; encoding?: unknown; content?: unknown; size?: unknown };
+  if (
+    file.type !== 'file' ||
+    file.encoding !== 'base64' ||
+    typeof file.sha !== 'string' ||
+    !/^[a-f0-9]{40}$/i.test(file.sha) ||
+    typeof file.content !== 'string' ||
+    typeof file.size !== 'number' ||
+    file.size > WRITE_FILE_LIMIT
+  )
+    throw new Error('Invalid manifest file');
+  const raw = atob(file.content.replace(/\s/g, ''));
+  if (raw.length !== file.size) throw new Error('Invalid manifest size');
+  return {
+    sha: file.sha,
+    content: new TextDecoder('utf-8', { fatal: true }).decode(
+      Uint8Array.from(raw, (c) => c.charCodeAt(0)),
+    ),
+  };
+}
+export async function replaceVersionedText(
+  repo: string,
+  path: string,
+  content: string,
+  expectedSha: string,
+  message: string,
+  token?: string,
+): Promise<string> {
+  validateRepo(repo);
+  validatePath(path);
+  if (!/^[a-f0-9]{40}$/i.test(expectedSha)) throw new Error('Invalid expected blob SHA');
+  const bytes = new TextEncoder().encode(content);
+  if (bytes.length > WRITE_FILE_LIMIT) throw new Error('Write size limit exceeded');
+  let raw = '';
+  for (const byte of bytes) raw += String.fromCharCode(byte);
+  const result = (await github(
+    token,
+    `repos/${repo}/contents/${path.split('/').map(encodeURIComponent).join('/')}`,
+    'PUT',
+    { branch: 'main', message, content: btoa(raw), sha: expectedSha },
+  )) as { commit?: { sha?: unknown } };
+  if (typeof result.commit?.sha !== 'string' || !/^[a-f0-9]{40}$/i.test(result.commit.sha))
+    throw new Error('Invalid commit response');
+  return result.commit.sha;
+}
+
 export interface FileChange {
   path: string;
   content: string;

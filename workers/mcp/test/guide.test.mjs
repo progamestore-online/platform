@@ -14,7 +14,7 @@ test('SDK reference matches the SDK source', async () => {
   assert.equal(hash.digest('hex'), sdkSourceHash, 'Regenerate SDK reference from SDK declarations');
 });
 
-test('registered tools match issue 12', async () => {
+test('registered tools match the documented PGS inventory', async () => {
   const src = await readFile(new URL('../src/index.ts', import.meta.url), 'utf8');
   const names = [...src.matchAll(/registerTool\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1]).sort();
   assert.deepEqual(
@@ -31,6 +31,8 @@ test('registered tools match issue 12', async () => {
       'delete_file',
       'deploy_status',
       'publish_game',
+      'venue_asset_guide',
+      'publish_venue_asset',
       'game_info',
       'list_games',
       'platform_guide',
