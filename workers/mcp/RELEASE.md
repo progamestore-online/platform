@@ -54,3 +54,11 @@ jobs:
 In GitHub Actions, run **Deploy MCP** with a branch or tag pointing to the previous known-good commit selected as the workflow ref. Confirm the run succeeds and recheck the connection and `whoami`. This redeploys code and configuration; it does not undo Durable Object data or migrations, KV data, or secrets. Review compatibility of persisted data before rolling back.
 
 CI runs the workspace build, which runs this package's typecheck and tests, as well as workspace lint and typechecks.
+
+## Platform GitHub App identity (migration path)
+
+Set all three Worker secret bindings `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, and `GITHUB_APP_PRIVATE_KEY` only after the PGS owner has authorized the dedicated App's installation in the `progamestore-online` organization. Keep the private key in the trusted worker secret store; never include it in a game repository, an MCP result, or a build log. The App needs the documented template/repository-creation permission and approved contents/workflow/action scopes to initialize new repositories; verify the narrowest supported permission combination and installation access before using it.
+
+A complete App configuration replaces the legacy `GITHUB_TOKEN` path for MCP operations. The server verifies the installation belongs to the PGS organization, generates a short-lived signed App JWT, and requests renewable installation access tokens. Normal game reads, writes and scaffold commits request different repository-scoped permissions. Creation/organization enumeration requires the installation token. Missing or partial App configuration never silently falls back to a personal token; all three absent preserves the existing trusted `GITHUB_TOKEN` migration path. No public-creator grant or Cloudflare provisioning credentials are changed by this code.
+
+The full platform-managed deployment, per-game credential isolation and automatic first release are tracked in Platform #40. Public creation remains subject to #39. Do not expose broad deploy secrets to generated game repositories. The existing manually dispatched GitHub Actions workflow remains a legacy deployment route pending secured one-time platform release setup.

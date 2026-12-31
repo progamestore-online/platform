@@ -6,10 +6,12 @@ import { McpAgent } from 'agents/mcp';
 import { z } from 'zod';
 import authHandler, { refuseRevokedGrant } from './auth-handler.js';
 import { creationStatus } from './creation.js';
+import { githubToken } from './github-app.js';
 import { withBoundedBody, withOriginPolicy, withRateLimits } from './guards.js';
 import { whoami } from './identity.js';
 import { MCP_ACCESS_TOKEN_TTL_SECONDS } from './oauth-config.js';
 import { publicInventory } from './public-inventory.js';
+import { requireCreator, requireGameOwner, requireWritePermission } from './safety.js';
 import { audited } from './tools/audit.js';
 import { gameInfo, listGames, templates } from './tools/catalog.js';
 import { createGame } from './tools/create-game.js';
@@ -31,6 +33,14 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
   }
   async init(): Promise<void> {
     const registry = this.env.GAME_REGISTRY.get(this.env.GAME_REGISTRY.idFromName('games'));
+    const token = async (repo?: string, scope: 'read' | 'write' | 'scaffold' = 'read') => {
+      if (repo) await gameInfo(registry, repo);
+      return githubToken(this.env, repo, fetch, Date.now(), scope);
+    };
+    const ownerToken = async (user: string, gameId: string, scope: 'read' | 'write' = 'write') => {
+      requireGameOwner(user, gameId, await gameInfo(registry, gameId));
+      return token(gameId, scope);
+    };
     const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: true };
     this.server.registerTool(
       'platform_guide',
@@ -64,7 +74,8 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
         inputSchema: { game_id: z.string() },
         annotations,
       },
-      async ({ game_id }) => result(() => deployStatus(registry, game_id, this.env.GITHUB_TOKEN)),
+      async ({ game_id }) =>
+        result(async () => deployStatus(registry, game_id, await token(game_id))),
     );
     this.server.registerTool(
       'list_files',
@@ -73,7 +84,7 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
         inputSchema: { game_id: z.string() },
         annotations,
       },
-      async ({ game_id }) => result(() => listFiles(registry, game_id, this.env.GITHUB_TOKEN)),
+      async ({ game_id }) => result(async () => listFiles(registry, game_id, await token(game_id))),
     );
     this.server.registerTool(
       'read_file',
@@ -83,7 +94,7 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
         annotations,
       },
       async ({ game_id, path }) =>
-        result(() => readFile(registry, game_id, path, this.env.GITHUB_TOKEN)),
+        result(async () => readFile(registry, game_id, path, await token(game_id))),
     );
     this.server.registerTool(
       'search_files',
@@ -94,7 +105,7 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
         annotations,
       },
       async ({ game_id, query }) =>
-        result(() => searchFiles(registry, game_id, query, this.env.GITHUB_TOKEN)),
+        result(async () => searchFiles(registry, game_id, query, await token(game_id))),
     );
     const identity = async () => {
       if (!this.props?.token) throw new Error('Authentication required');
@@ -146,16 +157,20 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
       async (input) =>
         result(async () => {
           const user = await identity();
-          const work = () =>
-            createGame(
+          const work = async () => {
+            requireCreator(user, this.env.MCP_CREATOR_IDS);
+            if (!input.dry_run)
+              requireWritePermission(this.env.MCP_READ_ONLY, input.confirm === true);
+            return createGame(
               input,
               user,
               this.env.MCP_CREATOR_IDS,
               registry,
-              this.env.GITHUB_TOKEN,
+              await token(),
               fetch,
               this.env.MCP_READ_ONLY,
             );
+          };
           return input.dry_run
             ? work()
             : audited(registry, user, 'create_game', work, { gameId: input.id });
@@ -169,9 +184,17 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
         annotations,
       },
       async ({ creation_id }) =>
-        result(async () =>
-          creationStatus(registry, creation_id, await identity(), this.env.GITHUB_TOKEN),
-        ),
+        result(async () => {
+          const user = await identity();
+          const record = await registry.getCreation(creation_id);
+          const access =
+            record?.ownerId === user && record.repoId !== null
+              ? await githubToken(this.env, record.gameId, fetch, Date.now(), 'read').catch(
+                  () => undefined,
+                )
+              : undefined;
+          return creationStatus(registry, creation_id, user, access);
+        }),
     );
     this.server.registerTool(
       'publish_game',
@@ -182,7 +205,7 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
       async ({ game_id, dry_run, confirm }) =>
         result(async () => {
           const user = await identity();
-          const work = () =>
+          const work = async () =>
             publishGame(
               registry,
               user,
@@ -190,7 +213,7 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
               dry_run,
               confirm === true,
               this.env.MCP_READ_ONLY,
-              this.env.GITHUB_TOKEN,
+              await ownerToken(user, game_id, 'read'),
             );
           return dry_run
             ? work()
@@ -224,8 +247,17 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
       async (input) =>
         result(async () => {
           const user = await identity();
-          const work = () =>
-            publishVenueAsset(registry, user, input, this.env.MCP_READ_ONLY, this.env.GITHUB_TOKEN);
+          const work = async () => {
+            if (!input.dry_run)
+              requireWritePermission(this.env.MCP_READ_ONLY, input.confirm === true);
+            return publishVenueAsset(
+              registry,
+              user,
+              input,
+              this.env.MCP_READ_ONLY,
+              await ownerToken(user, input.game_id, input.dry_run ? 'read' : 'write'),
+            );
+          };
           return input.dry_run
             ? work()
             : audited(registry, user, 'publish_venue_asset', work, { gameId: input.game_id });
@@ -253,15 +285,18 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
             registry,
             this.props?.sub ?? '',
             'write_files',
-            async () =>
-              writeFiles(
+            async () => {
+              const user = await identity();
+              requireWritePermission(this.env.MCP_READ_ONLY, true);
+              return writeFiles(
                 registry,
-                await identity(),
+                user,
                 game_id,
                 files,
                 this.env.MCP_READ_ONLY,
-                this.env.GITHUB_TOKEN,
-              ),
+                await ownerToken(user, game_id),
+              );
+            },
             { gameId: game_id, paths: files.map((file) => file.path) },
           ),
         ),
@@ -283,17 +318,20 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
             registry,
             this.props?.sub ?? '',
             dry_run ? 'delete_file dry_run' : 'delete_file',
-            async () =>
-              deleteFile(
+            async () => {
+              const user = await identity();
+              if (!dry_run) requireWritePermission(this.env.MCP_READ_ONLY, confirm === true);
+              return deleteFile(
                 registry,
-                await identity(),
+                user,
                 game_id,
                 path,
                 dry_run,
                 confirm === true,
                 this.env.MCP_READ_ONLY,
-                this.env.GITHUB_TOKEN,
-              ),
+                await ownerToken(user, game_id, dry_run ? 'read' : 'write'),
+              );
+            },
             { gameId: game_id, paths: [path] },
           ),
         ),

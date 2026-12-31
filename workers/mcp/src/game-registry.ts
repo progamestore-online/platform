@@ -9,6 +9,7 @@ import {
   readGithubRepository,
   readRepoFile,
 } from './github.js';
+import { type GitHubCredentialEnv, githubToken } from './github-app.js';
 import type { Template } from './scaffold.js';
 
 export interface GameRecord extends Record<string, string | null> {
@@ -130,7 +131,8 @@ export class GameRegistry extends DurableObject {
   }
 
   async alarm(): Promise<void> {
-    const env = this.env as { GITHUB_TOKEN?: string; MCP_READ_ONLY?: string };
+    const env = this.env as GitHubCredentialEnv & { MCP_READ_ONLY?: string };
+    const installationToken = () => githubToken(env);
     const pending = this.ctx.storage.sql
       .exec<CreationRecord>(
         `SELECT ${creationColumns} FROM creations WHERE state = 'running' ORDER BY rowid`,
@@ -142,7 +144,7 @@ export class GameRegistry extends DurableObject {
         save: async (current) => this.updateCreation(current.creationId, current),
         findRepository: async (id) => {
           if (env.MCP_READ_ONLY === '1') throw new Error('MCP is read-only');
-          return findGithubRepository(id, env.GITHUB_TOKEN);
+          return findGithubRepository(id, await installationToken());
         },
         createRepository: async (current) => {
           let status: number;
@@ -159,14 +161,15 @@ export class GameRegistry extends DurableObject {
             current.gameId,
             current.template,
             current.creationId,
-            env.GITHUB_TOKEN,
+            await installationToken(),
           );
         },
         ensureScaffold: async (current) => {
-          const identity = await readGithubRepository(repo, env.GITHUB_TOKEN);
+          const repoToken = await githubToken(env, current.gameId, fetch, Date.now(), 'scaffold');
+          const identity = await readGithubRepository(repo, repoToken);
           if (identity.id !== current.repoId) throw new Error('Repository identity changed');
-          if (await hasCreationCommit(repo, current.creationId, env.GITHUB_TOKEN)) return 'already';
-          const paths = await listRepoFiles(repo, env.GITHUB_TOKEN);
+          if (await hasCreationCommit(repo, current.creationId, repoToken)) return 'already';
+          const paths = await listRepoFiles(repo, repoToken);
           const required = [
             'package.json',
             'web/package.json',
@@ -177,7 +180,7 @@ export class GameRegistry extends DurableObject {
           ];
           const source: Record<string, string> = {};
           for (const path of required) {
-            const file = await readRepoFile(repo, path, env.GITHUB_TOKEN);
+            const file = await readRepoFile(repo, path, repoToken);
             if (file.encoding !== 'utf-8') throw new Error('Template file is not UTF-8 text');
             source[path] = file.content;
           }
@@ -191,17 +194,14 @@ export class GameRegistry extends DurableObject {
             delete rendered['.github/workflows/ci.yml'];
           const changes = Object.entries(rendered).map(([path, content]) => ({ path, content }));
           if (current.repoId === null) throw new Error('Missing repository identity');
-          await commitCreationFiles(
-            repo,
-            current.repoId,
-            changes,
-            env.GITHUB_TOKEN,
-            current.creationId,
-          );
+          await commitCreationFiles(repo, current.repoId, changes, repoToken, current.creationId);
           return 'done';
         },
         ensureOwner: async (current) => {
-          const identity = await readGithubRepository(repo, env.GITHUB_TOKEN);
+          const identity = await readGithubRepository(
+            repo,
+            await githubToken(env, current.gameId, fetch, Date.now(), 'read'),
+          );
           if (identity.id !== current.repoId) throw new Error('Repository identity changed');
           const rows = this.ctx.storage.sql
             .exec<GameRecord>(
