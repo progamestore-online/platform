@@ -52,6 +52,34 @@ test('catalog has the specified templates and fixed games; unreadable state is u
   await assert.rejects(gameInfo(registry, 'missing'), /Unknown game/);
 });
 
+test('adoptable K-pop and Pop World are not automatically inserted into the catalogue', async () => {
+  const ids = ['kpop-world', 'pop-world'];
+  const names = ['K-pop World', 'Pop World'];
+  const empty = { listGames: async () => [] };
+  assert.ok(!(await listGames(empty)).some((g) => ids.includes(g.id)));
+  for (const id of ids) await assert.rejects(gameInfo(empty, id), /Unknown game/);
+  const confirmed = {
+    listGames: async () =>
+      ids.map((id, index) => ({
+        id,
+        name: names[index],
+        repo: `progamestore-online/${id}`,
+        ownerId: 'synthetic-verified-owner',
+        state: 'ready',
+        createdAt: null,
+      })),
+  };
+  assert.deepEqual(
+    (await listGames(confirmed))
+      .filter((g) => ids.includes(g.id))
+      .map((g) => [g.id, g.name, g.ownerId]),
+    [
+      ['kpop-world', 'K-pop World', 'synthetic-verified-owner'],
+      ['pop-world', 'Pop World', 'synthetic-verified-owner'],
+    ],
+  );
+});
+
 test('protected repositories, unknown games and traversal are refused before GitHub', async () => {
   const original = globalThis.fetch;
   globalThis.fetch = () => {

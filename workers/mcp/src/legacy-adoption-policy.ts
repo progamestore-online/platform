@@ -42,9 +42,14 @@ export type LegacyAdoptionPolicy = z.infer<typeof policySchema>;
 export const legacyAdoptionMaxAge = 5 * 60_000;
 const maxPolicyAge = 30 * 60_000;
 
-/** Explicitly reviewed catalog fallbacks. Fixed protected games are not adoptable. */
+/** Explicitly reviewed legacy adoption candidates, not automatic catalogue entries.
+ * Fixed protected games are not adoptable. Every candidate still requires its
+ * own fresh operator policy, immutable repo/owner IDs and full live baseline.
+ */
 const adoptableLegacy = Object.freeze({
   influenca: { id: 'influenca', name: 'Influenca', repo: 'progamestore-online/influenca' },
+  'kpop-world': { id: 'kpop-world', name: 'K-pop World', repo: 'progamestore-online/kpop-world' },
+  'pop-world': { id: 'pop-world', name: 'Pop World', repo: 'progamestore-online/pop-world' },
 });
 export function knownLegacyGame(id: string): { id: string; name: string; repo: string } | null {
   return Object.hasOwn(adoptableLegacy, id)

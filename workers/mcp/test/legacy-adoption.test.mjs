@@ -13,7 +13,7 @@ export async function resolve(s,c,n){
 );
 const { GameRegistry } = await import('../src/game-registry.ts');
 const { inspectLegacyAdoption, confirmLegacyAdoption } = await import('../src/legacy-adoption.ts');
-const { legacyAdoptionDigest, loadLegacyAdoptionPolicy } = await import(
+const { knownLegacyGame, legacyAdoptionDigest, loadLegacyAdoptionPolicy } = await import(
   '../src/legacy-adoption-policy.ts'
 );
 const key = await exportPKCS8((await generateKeyPair('RS256', { extractable: true })).privateKey);
@@ -76,7 +76,30 @@ const registration = {
   target,
 };
 const cfOk = (result) => Response.json({ success: true, result });
-async function scenario(bad = '', mode = 'github-readback') {
+function fixtureRegistration(id) {
+  if (id === gameId) return registration;
+  const workerName = id === 'kpop-world' ? 'progamestore-kpop-world' : 'propop-world';
+  return {
+    ...registration,
+    gameId: id,
+    target: {
+      ...target,
+      workerName,
+      routePattern: `${id}.progamestore.online/*`,
+      bindingResources: target.bindingResources.map((binding) =>
+        binding.type === 'durable_object_namespace'
+          ? { ...binding, script_name: workerName }
+          : binding,
+      ),
+    },
+  };
+}
+async function scenario(bad = '', mode = 'github-readback', selectedGame = gameId) {
+  const registration = fixtureRegistration(selectedGame);
+  const target = registration.target;
+  const gameId = selectedGame;
+  const repo = `progamestore-online/${gameId}`;
+  const routePattern = target.routePattern;
   const now = Date.now(),
     reviewedAt = new Date(now - 1000).toISOString(),
     expiresAt = new Date(now + 600000).toISOString();
@@ -219,13 +242,19 @@ async function scenario(bad = '', mode = 'github-readback') {
       const route = {
         id: changed === 'route' ? '9'.repeat(32) : routeId,
         pattern: routePattern,
-        script: 'proinfluenca',
+        script: target.workerName,
       };
       if (path.endsWith('/workers/routes')) return cfOk([route]);
       if (path.endsWith(`/workers/routes/${routeId}`)) return cfOk(route);
     }
-    if (u.hostname === 'influenca.progamestore.online' && path === '/pgs-build-id.txt')
-      return new Response(changed === 'marker' ? 'e'.repeat(40) : sourceSha);
+    if (u.hostname === `${gameId}.progamestore.online` && path === '/pgs-build-id.txt')
+      return new Response(
+        changed === 'marker'
+          ? 'e'.repeat(40)
+          : changed === 'short-marker'
+            ? sourceSha.slice(0, 7)
+            : sourceSha,
+      );
     throw Error(`Unexpected mock request ${u.hostname} ${path}`);
   };
   const read = (user = owner, id = gameId) =>
@@ -471,4 +500,91 @@ test('owner adoption can read and confirm exact reviewed second-shard target; ma
   delete x.config.TRUSTED_PUBLISHER_REGISTRATIONS_3;
   assert.equal((await x.confirm(read)).status, 'ADOPTED');
   assert.deepEqual(x.counts(), [1, 1, 0, 1, 1]);
+});
+
+test('only the two exact new legacy repo identities are admitted for a fresh operator-pinned policy', async () => {
+  const names = { 'kpop-world': 'K-pop World', 'pop-world': 'Pop World' };
+  for (const [id, name] of Object.entries(names)) {
+    assert.deepEqual(knownLegacyGame(id), { id, name, repo: `progamestore-online/${id}` });
+    const x = await scenario('', 'github-readback', id);
+    assert.equal(loadLegacyAdoptionPolicy(x.config, x.now)?.gameId, id);
+    // A source identity or catalogue admission alone cannot establish ownership.
+    await assert.rejects(x.read('wrong-subject'), /not available/);
+    await assert.rejects(
+      x.read(owner, id === 'kpop-world' ? 'pop-world' : 'kpop-world'),
+      /not available/,
+    );
+    assert.equal(x.logs.length, 0);
+    const r = await x.read();
+    assert.equal(r.status, 'READY_FOR_CONFIRMATION');
+    assert.equal(r.evidence.gameId, id);
+    assert.equal(r.evidence.github.repoId, x.policy.repoId);
+    assert.equal(r.evidence.github.repoOwnerId, x.policy.repoOwnerId);
+    assert.ok(x.logs.some(([, path]) => path === `/repos/progamestore-online/${id}`));
+    assert.ok(
+      x.logs.some(
+        ([host, path]) => host === `${id}.progamestore.online` && path === '/pgs-build-id.txt',
+      ),
+    );
+    assert.deepEqual(x.counts(), [0, 0, 0, 0, 0]);
+    assert.equal(
+      loadLegacyAdoptionPolicy(
+        {
+          LEGACY_GAME_ADOPTION: JSON.stringify({
+            ...x.policy,
+            baseline: { ...x.policy.baseline, sourceSha: sourceSha.slice(0, 7) },
+          }),
+        },
+        x.now,
+      ),
+      null,
+    );
+    x.setBad('short-marker');
+    await assert.rejects(x.confirm(r), /baseline/);
+    assert.deepEqual(x.counts(), [0, 0, 0, 0, 0]);
+    for (const bad of ['repo-id', 'org-id', 'admin-id', 'main', 'marker']) {
+      const y = await scenario(bad, 'github-readback', id);
+      await assert.rejects(y.read(), /Legacy/);
+      assert.deepEqual(y.counts(), [0, 0, 0, 0, 0]);
+    }
+    const short = await scenario('short-marker', 'github-readback', id);
+    await assert.rejects(short.read(), /baseline/);
+    assert.deepEqual(short.counts(), [0, 0, 0, 0, 0]);
+    // Positive confirmation is confined to the independent in-memory fixture;
+    // each candidate uses its own exact existing repo and no release/creation job.
+    const confirmed = await scenario('', 'github-readback', id);
+    const observation = await confirmed.read();
+    assert.deepEqual(confirmed.counts(), [0, 0, 0, 0, 0]);
+    assert.equal((await confirmed.confirm(observation)).status, 'ADOPTED');
+    const gameRecord = confirmed.db.prepare('SELECT * FROM games').get();
+    assert.deepEqual(
+      [gameRecord.id, gameRecord.name, gameRecord.repo, gameRecord.owner_id],
+      [id, name, `progamestore-online/${id}`, owner],
+    );
+    assert.deepEqual(confirmed.counts(), [1, 1, 0, 1, 1]);
+    assert.equal((await confirmed.store.getRelease(id)).receipt, null);
+  }
+  for (const id of [
+    'chess',
+    'minecrast',
+    'roblix',
+    'meme-garden',
+    'venue-studio',
+    'kpop',
+    'other-game',
+    'Kpop-world',
+    'pop-world-next',
+    '__proto__',
+    'constructor',
+  ]) {
+    assert.equal(knownLegacyGame(id), null, id);
+    const x = await scenario();
+    assert.equal(
+      loadLegacyAdoptionPolicy(
+        { LEGACY_GAME_ADOPTION: JSON.stringify({ ...x.policy, gameId: id }) },
+        x.now,
+      ),
+      null,
+    );
+  }
 });

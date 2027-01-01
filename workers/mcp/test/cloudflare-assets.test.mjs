@@ -5,7 +5,7 @@ import { test } from 'node:test';
 register(
   `data:text/javascript,${encodeURIComponent(`export async function resolve(s,c,n){return s.startsWith('.') && s.endsWith('.js') && c.parentURL?.includes('/src/') ? n(s.slice(0,-3)+'.ts',c) : n(s,c)}`)}`,
 );
-const { parseArtifactManifest } = await import('../src/artifact-manifest.ts');
+const { parseArtifactManifest, assetContentType } = await import('../src/artifact-manifest.ts');
 const { uploadCloudflareAssets } = await import('../src/cloudflare-assets.ts');
 
 const target = { accountId: 'a'.repeat(32), workerName: 'test-worker' };
@@ -39,6 +39,52 @@ test('artifact manifest distinguishes bounded modules and static assets', async 
     await assert.rejects(parseArtifactManifest(new Map([[path, encoder.encode('x')]])));
   }
 });
+test('MIME allowlist rejects inherited, unknown and extensionless types and keeps valid case-insensitive assets', async () => {
+  for (const name of [
+    'file.constructor',
+    'file.__proto__',
+    'file.unknown',
+    'file.toString',
+    'js',
+    '.js',
+  ]) {
+    assert.equal(assetContentType(name), undefined, name);
+    for (const prefix of ['assets/', 'modules/']) {
+      await assert.rejects(
+        parseArtifactManifest(new Map([[prefix + name, encoder.encode('x')]])),
+        /Invalid artifact type/,
+      );
+    }
+  }
+  // The media migration has its own reviewed policy; this narrow fix does
+  // not open up additional file types or alter existing module restrictions.
+  for (const name of ['sound.mp3', 'blob.bin']) {
+    assert.equal(assetContentType(name), undefined);
+    await assert.rejects(
+      parseArtifactManifest(new Map([[`assets/${name}`, encoder.encode('x')]])),
+      /Invalid artifact type/,
+    );
+  }
+  assert.equal(assetContentType('a/PICTURE.PNG'), 'image/png');
+  assert.equal(assetContentType('a/hero.GLB'), 'model/gltf-binary');
+  const parsed = await parseArtifactManifest(
+    new Map([
+      ['modules/MAIN.JS', encoder.encode('export default {}')],
+      ['assets/PICTURE.PNG', new Uint8Array([1, 2, 3])],
+      ['assets/Hero.GLB', new Uint8Array([1, 2, 3])],
+    ]),
+  );
+  assert.equal(parsed.modules[0].contentType, 'text/javascript');
+  assert.deepEqual(
+    parsed.assets.map((asset) => asset.contentType),
+    ['image/png', 'model/gltf-binary'],
+  );
+  await assert.rejects(
+    parseArtifactManifest(new Map([['modules/PICTURE.PNG', new Uint8Array([1])]])),
+    /Invalid artifact type/,
+  );
+});
+
 test('complete manifest and requested buckets use documented upload protocol', async () => {
   const { assets } = await fixture();
   let calls = 0;

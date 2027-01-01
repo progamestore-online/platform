@@ -33,10 +33,21 @@ const types: Record<string, string> = {
   otf: 'font/otf',
   glb: 'model/gltf-binary',
 };
-export function assetContentType(path: string): string | undefined {
+function assetExtension(path: string): string | undefined {
   const filename = path.split('/').pop() ?? '';
   const dot = filename.lastIndexOf('.');
-  return dot > 0 ? types[filename.slice(dot + 1).toLowerCase()] : undefined;
+  return dot > 0 ? filename.slice(dot + 1).toLowerCase() : undefined;
+}
+
+/** The allowlist must never admit inherited object properties as MIME types. */
+function contentTypeForExtension(ext: string | undefined): string | undefined {
+  if (ext === undefined || !Object.hasOwn(types, ext)) return undefined;
+  const value = types[ext];
+  return typeof value === 'string' ? value : undefined;
+}
+
+export function assetContentType(path: string): string | undefined {
+  return contentTypeForExtension(assetExtension(path));
 }
 export async function parseArtifactManifest(
   files: Map<string, Uint8Array>,
@@ -53,8 +64,9 @@ export async function parseArtifactManifest(
       !(input instanceof Uint8Array)
     )
       throw new Error('Invalid artifact path');
-    const ext = match[2].split('/').pop()?.split('.').pop()?.toLowerCase() ?? '';
-    if (!types[ext] || (match[1] === 'modules' && !['js', 'mjs', 'wasm'].includes(ext)))
+    const ext = assetExtension(match[2]);
+    const contentType = contentTypeForExtension(ext);
+    if (!contentType || (match[1] === 'modules' && !['js', 'mjs', 'wasm'].includes(ext ?? '')))
       throw new Error('Invalid artifact type');
     total += input.byteLength;
     if (input.byteLength > 5 * 1024 * 1024 || total > 50 * 1024 * 1024)
@@ -69,7 +81,7 @@ export async function parseArtifactManifest(
       path: match[2],
       bytes,
       sha256,
-      contentType: types[ext],
+      contentType,
     });
   }
   return result;
