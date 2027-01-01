@@ -60,6 +60,31 @@ export interface CommunityOptions {
 
 export type CommunityWriteResult = { ok: true } | { ok: false; retry: boolean };
 
+/** Match a public display name in the newest source page; names are not identities. */
+export async function creatorCommunityPosts(
+  options: CommunityOptions,
+  authorName: string,
+  source: string,
+  limit = 20,
+  audience?: 'child',
+) {
+  if (
+    !['canvas-club', 'influenca'].includes(source) ||
+    typeof authorName !== 'string' ||
+    !authorName.trim() ||
+    authorName.length > 48 ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 24
+  )
+    throw new Error('Invalid community author, source or limit');
+  if (audience === 'child') return [];
+  const page = await options.storage.list({ game: source });
+  return page.posts
+    .filter((post) => post.game === source && post.author === authorName)
+    .slice(0, limit);
+}
+
 async function registeredGame(options: CommunityOptions, game: string) {
   const record = await options.game(game);
   return record && ['ready', 'published', 'unknown'].includes(record.state) ? record : null;

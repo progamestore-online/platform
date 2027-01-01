@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  creatorCommunityPosts,
   handleCommunity,
   influencaCommunityStatus,
   publishInfluencaPost,
@@ -72,6 +73,23 @@ test('child-mode reads fail closed without a trusted record-specific approval au
   );
   assert.equal(detail.status, 404);
   assert.deepEqual(events, []);
+});
+
+test('MCP creator reader matches public name and source without treating it as identity', async () => {
+  const { config } = fixture();
+  config.storage.list = async () => ({
+    posts: [
+      { game: 'influenca', author: 'Avery', id: 1 },
+      { game: 'influenca', author: 'Avery', id: 2 },
+      { game: 'canvas-club', author: 'Avery', id: 3 },
+    ],
+    next: null,
+  });
+  assert.deepEqual(await creatorCommunityPosts(config, 'Avery', 'influenca', 1), [
+    { game: 'influenca', author: 'Avery', id: 1 },
+  ]);
+  assert.deepEqual(await creatorCommunityPosts(config, 'Avery', 'influenca', 1, 'child'), []);
+  await assert.rejects(creatorCommunityPosts(config, 'Avery', 'meme-garden'));
 });
 
 test('related feed requires an existing source post and excludes its source ID', async () => {

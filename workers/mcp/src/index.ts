@@ -8,6 +8,7 @@ import authHandler, { refuseRevokedGrant } from './auth-handler.js';
 import {
   type CommunityOptions,
   communityPath,
+  creatorCommunityPosts,
   handleCommunity,
   influencaCommunityStatus,
   publishInfluencaPost,
@@ -54,6 +55,24 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
       return token(gameId, scope);
     };
     const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: true };
+    this.server.registerTool(
+      'community_get_creator_posts',
+      {
+        description:
+          'Match a public display name in the newest page. Names are not unique identities; child mode returns no posts.',
+        inputSchema: {
+          authorName: z.string().min(1).max(48),
+          source: z.enum(SUPPORTED_COMMUNITY_SOURCES),
+          limit: z.number().int().min(1).max(24).optional(),
+          audience: z.literal('child').optional(),
+        },
+        annotations,
+      },
+      async ({ authorName, source, limit, audience }) =>
+        result(() =>
+          creatorCommunityPosts(communityOptions(this.env), authorName, source, limit, audience),
+        ),
+    );
     this.server.registerTool(
       'related_community_posts',
       {

@@ -40,6 +40,7 @@ test('registered tools match the documented PGS inventory', async () => {
       'platform_guide',
       'sdk_reference',
       'related_community_posts',
+      'community_get_creator_posts',
       'mcp_audit_log',
     ].sort(),
   );

@@ -1,11 +1,37 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   communityPostUrl,
+  getCreatorPosts,
   getRelatedCommunityPosts,
   SUPPORTED_COMMUNITY_SOURCES,
 } from '../src/community.js';
 
 afterEach(() => vi.unstubAllGlobals());
+
+it('matches public author names within the newest source page and limits results', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            posts: [
+              { id: 1, game: 'influenca', author: 'Avery' },
+              { id: 2, game: 'influenca', author: 'Avery' },
+              { id: 3, game: 'canvas-club', author: 'Avery' },
+              { id: 4, game: 'influenca', author: 'Other' },
+            ],
+            next: null,
+          }),
+        ),
+    ),
+  );
+  expect(await getCreatorPosts('Avery', 'influenca', { limit: 1 })).toEqual([
+    { id: 1, game: 'influenca', author: 'Avery' },
+  ]);
+  await expect(getCreatorPosts('Avery', 'meme-garden' as never)).rejects.toThrow();
+  await expect(getCreatorPosts('Avery', 'influenca', { limit: 25 })).rejects.toThrow();
+});
 
 it('requests a bounded related page using both source identifiers and child mode', async () => {
   const fetch = vi.fn(
