@@ -214,7 +214,11 @@ test('Cloudflare deployment remains disabled after successful preflight', async 
 });
 
 test('a matching binding name cannot authorize a different resource or an upload', async () => {
-  const target = { ...cfTarget, bindings: ['ROOM'] };
+  const target = {
+    ...cfTarget,
+    bindings: ['ROOM'],
+    bindingResources: [{ name: 'ROOM', type: 'kv_namespace', namespace_id: 'registered-resource' }],
+  };
   let writes = 0;
   const provider = new CloudflareWorkerProvider('token', target, async (url, init) => {
     if (init?.method && init.method !== 'GET') writes++;
@@ -222,9 +226,7 @@ test('a matching binding name cannot authorize a different resource or an upload
       return Response.json({
         success: true,
         result: {
-          bindings: [
-            { name: 'ROOM', type: 'durable_object_namespace', namespace_id: 'wrong-resource' },
-          ],
+          bindings: [{ name: 'ROOM', type: 'kv_namespace', namespace_id: 'wrong-resource' }],
         },
       });
     if (String(url).endsWith('/workers/routes'))
@@ -236,8 +238,41 @@ test('a matching binding name cannot authorize a different resource or an upload
   });
   const result = await provider.deploy(target, testZip, testDigest);
   assert.equal(result.success, false);
-  assert.equal(result.error, 'Binding preservation unavailable');
+  assert.equal(result.error, 'Cloudflare target verification failed');
   assert.equal(writes, 0);
+});
+
+test('registered exact resource identity is required and verified by preflight', async () => {
+  const binding = { name: 'CACHE', type: 'kv_namespace', namespace_id: 'registered-id' };
+  const target = { ...cfTarget, bindings: ['CACHE'], bindingResources: [binding] };
+  const provider = new CloudflareWorkerProvider('token', target, async (url) => {
+    if (String(url).endsWith('/settings'))
+      return Response.json({ success: true, result: { bindings: [binding] } });
+    return Response.json({
+      success: true,
+      result: [{ pattern: target.routePattern, script: target.workerName }],
+    });
+  });
+  assert.equal((await provider.verifyTarget(target)).ok, true);
+  assert.equal(await provider.verifyDeployedTarget(), true);
+  assert.equal(
+    (await provider.deploy(target, testZip, testDigest)).error,
+    'Binding preservation unavailable',
+  );
+  assert.equal((await provider.verifyTarget({ ...target, bindingResources: [] })).ok, false);
+});
+
+test('invalid archive returns a failure at the provider boundary', async () => {
+  const provider = new CloudflareWorkerProvider(
+    'token',
+    cfTarget,
+    withPreflight(async () => {
+      throw new Error('unexpected write');
+    }),
+  );
+  const result = await provider.deploy(cfTarget, new Uint8Array([1, 2]), '0'.repeat(64));
+  assert.equal(result.success, false);
+  assert.equal(result.error, 'Invalid artifact archive');
 });
 test('Cloudflare provider rejects a digest mismatch before upload', async () => {
   let calls = 0;

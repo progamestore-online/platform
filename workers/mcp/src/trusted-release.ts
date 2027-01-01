@@ -134,6 +134,39 @@ export interface RegisteredTarget {
   zoneId: string;
   routePattern: string;
   bindings: string[];
+  /** Exact resource identities supplied by independent platform registration. */
+  bindingResources?: RegisteredBinding[];
+}
+
+export type RegisteredBinding =
+  | { name: string; type: 'kv_namespace'; namespace_id: string }
+  | { name: string; type: 'durable_object_namespace'; class_name: string; script_name: string }
+  | { name: string; type: 'service'; service: string; environment: string };
+
+function canonicalBindings(bindings: RegisteredBinding[]): string | null {
+  if (!Array.isArray(bindings)) return null;
+  const result: string[] = [];
+  for (const binding of bindings) {
+    if (!binding || typeof binding.name !== 'string' || !binding.name) return null;
+    let identity: string[];
+    switch (binding.type) {
+      case 'kv_namespace':
+        identity = [binding.name, binding.type, binding.namespace_id];
+        break;
+      case 'durable_object_namespace':
+        identity = [binding.name, binding.type, binding.class_name, binding.script_name];
+        break;
+      case 'service':
+        identity = [binding.name, binding.type, binding.service, binding.environment];
+        break;
+      default:
+        return null;
+    }
+    if (identity.some((value) => typeof value !== 'string' || !value)) return null;
+    result.push(JSON.stringify(identity));
+  }
+  if (new Set(bindings.map((binding) => binding.name)).size !== bindings.length) return null;
+  return JSON.stringify(result.sort());
 }
 
 /** Standalone experimental helper; not connected to the trusted publisher. */
@@ -147,7 +180,11 @@ export class CloudflareWorkerProvider {
     fetchFn: typeof fetch = globalThis.fetch,
   ) {
     this.credential = credential;
-    this.registered = { ...registered, bindings: [...registered.bindings] };
+    this.registered = {
+      ...registered,
+      bindings: [...registered.bindings],
+      bindingResources: registered.bindingResources?.map((binding) => ({ ...binding })),
+    };
     this.fetchFn = fetchFn;
   }
 
@@ -169,6 +206,15 @@ export class CloudflareWorkerProvider {
       JSON.stringify(names(target.bindings)) !== JSON.stringify(names(r.bindings))
     )
       return { ok: false, error: 'Registered target mismatch' };
+    const registeredResources = canonicalBindings(r.bindingResources ?? []);
+    const requestedResources = canonicalBindings(target.bindingResources ?? []);
+    if (
+      registeredResources === null ||
+      registeredResources !== requestedResources ||
+      JSON.stringify(names((r.bindingResources ?? []).map((binding) => binding.name))) !==
+        JSON.stringify(names(r.bindings))
+    )
+      return { ok: false, error: 'Registered binding identities unavailable or mismatched' };
     return { ok: true };
   }
 
@@ -176,6 +222,7 @@ export class CloudflareWorkerProvider {
   async verifyDeployedTarget(): Promise<boolean> {
     const r = this.registered;
     try {
+      if (!this.credential || !(await this.verifyTarget(r)).ok) return false;
       const get = async (url: string): Promise<any> => {
         const response = await this.fetchFn(url, {
           headers: { Authorization: `Bearer ${this.credential}` },
@@ -196,6 +243,12 @@ export class CloudflareWorkerProvider {
         bindings.some((b: any) => typeof b?.name !== 'string') ||
         JSON.stringify(bindings.map((b: any) => b.name).sort()) !==
           JSON.stringify([...r.bindings].sort())
+      )
+        return false;
+      const actualResources = canonicalBindings(bindings);
+      if (
+        actualResources === null ||
+        actualResources !== canonicalBindings(r.bindingResources ?? [])
       )
         return false;
       const routes = await get(
@@ -242,7 +295,12 @@ export class CloudflareWorkerProvider {
     if (this.registered.bindings.length)
       return { ...base(), success: false, error: 'Binding preservation unavailable' };
     const archive = new Uint8Array(zipBytes).buffer;
-    const files = await extractArtifact(archive, { repo: '', repoId: 0, workflowPath: '' });
+    let files: Map<string, Uint8Array>;
+    try {
+      files = await extractArtifact(archive, { repo: '', repoId: 0, workflowPath: '' });
+    } catch {
+      return { ...base(), success: false, error: 'Invalid artifact archive' };
+    }
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', archive));
     digest = Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('');
     if (expectedDigest !== digest && expectedDigest !== `sha256:${digest}`)
