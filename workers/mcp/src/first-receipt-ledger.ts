@@ -384,7 +384,7 @@ function registered(p: Policy, c: Checkpoint, repoId: number): Registration {
     repoId,
     repoOwnerId: p.repoOwnerId,
     oidcSubjectMode: 'immutable',
-    audience: 'https://mcp.progamestore.online/release',
+    audience: 'pgs-trusted-release',
     jobWorkflowRef: p.reusableWorkflowRef,
     jobWorkflowSha: p.reusableWorkflowSha,
     releaseWorkflowPath: p.callerPath,

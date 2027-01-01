@@ -81,7 +81,7 @@ export async function verifyInitialBuild(
   )
     throw new Error('First build source not admitted');
   const invocation = await verifyReleaseInvocation(oidc, {
-    audience: 'https://mcp.progamestore.online/release',
+    audience: 'pgs-trusted-release',
     repository: p.repository,
     repositoryId: String(repo.repoId),
     repositoryOwnerId: String(p.repoOwnerId),
@@ -391,6 +391,23 @@ export class DurableFirstWorkerFence implements FirstFence {
         build,
       };
       this.pending(intent, pending);
+      // Both first-create strategies share one same-DO permanent fence.
+      if (
+        this.storage.sql
+          .exec(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='wfp_stateful_first_intents'",
+          )
+          .toArray().length &&
+        this.storage.sql
+          .exec(
+            'SELECT game_id FROM wfp_stateful_first_intents WHERE game_id=? OR creation_id=?',
+            intent.gameId,
+            intent.creationId,
+          )
+          .toArray().length
+      )
+        return null;
+
       if (
         this.storage.sql
           .exec('SELECT game_id FROM first_worker_provision WHERE game_id=?', intent.gameId)

@@ -160,7 +160,7 @@ async function auth(p, overrides = {}) {
   const now = Math.floor(Date.now() / 1000);
   return new SignJWT({
     iss: 'https://token.actions.githubusercontent.com',
-    aud: 'https://mcp.progamestore.online/release',
+    aud: 'pgs-trusted-release',
     sub: `repo:progamestore-online@${p.repoOwnerId}/${p.gameId}@${repoId}:ref:refs/heads/main`,
     iat: now,
     nbf: now - 1,

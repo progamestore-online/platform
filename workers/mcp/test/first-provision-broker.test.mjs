@@ -42,7 +42,7 @@ const input = {
   callerBlob: 'c'.repeat(40),
   reusableWorkflowSha: 'd'.repeat(40),
 };
-function fixture() {
+function fixture(candidate = input) {
   const db = new DatabaseSync(':memory:');
   const store = {
     sql: {
@@ -63,13 +63,13 @@ function fixture() {
       }
     },
   };
-  const { creationId, ownerId, ...operator } = input;
+  const { creationId, ownerId, ...operator } = candidate;
   const ledger = new PendingProvisionLedger(store, {
     operatorPolicy: () => operator,
     staticConfig: () => ({}),
     registry: () => true,
   });
-  let state = ledger.reserve(input);
+  let state = ledger.reserve(candidate);
   const p = state.policy;
   const identity = { repoId, repository: p.repository, repoOwnerId: p.repoOwnerId, ref: p.ref };
   for (const evidence of [
@@ -164,7 +164,7 @@ async function auth(p, overrides = {}) {
   const now = Math.floor(Date.now() / 1000);
   return new SignJWT({
     iss: 'https://token.actions.githubusercontent.com',
-    aud: 'https://mcp.progamestore.online/release',
+    aud: 'pgs-trusted-release',
     sub: `repo:progamestore-online@${p.repoOwnerId}/${p.gameId}@${repoId}:ref:refs/heads/main`,
     iat: now,
     nbf: now - 1,
@@ -217,6 +217,20 @@ function scenario(p, bad = '') {
       repository: { id: repoId },
       head_repository: { id: repoId },
     };
+    if (path === '')
+      return Response.json({
+        id: repoId,
+        full_name: p.repository,
+        default_branch: 'main',
+        archived: false,
+        disabled: false,
+        description: 'PGS creation ' + p.creationId,
+        owner: { id: p.repoOwnerId, login: 'progamestore-online', type: 'Organization' },
+        template_repository: {
+          id: p.templateRepoId,
+          full_name: 'progamestore-online/' + p.template,
+        },
+      });
     if (path === '/actions/runs/8')
       return Response.json({
         ...run,
@@ -505,4 +519,245 @@ test('no first-provider authority, wrong account/zone, or shared credentials fai
     assert.equal(s.provider.count(), 0);
     assert.equal(f.db.prepare('SELECT count(*) AS n FROM first_worker_provision').get().n, 0);
   }
+});
+
+const { statefulFirstAdmission, gitBlobIdentity, scopedInventory } = await import(
+  '../src/stateful-first-admission.ts'
+);
+const { wfpFirstReadOnlyPlan, assertWfpVacancy, prepareWfpFirst } = await import(
+  '../src/wfp-stateful-first.ts'
+);
+const { renderTrustedBuildWorkflow } = await import('../src/trusted-build-scaffold.ts');
+const { renderStatefulFirstCaller } = await import('../src/stateful-first-admission.ts');
+function canonicalContext(f) {
+  f.db.exec(`
+    CREATE TABLE games(id TEXT,repo TEXT,owner_id TEXT,state TEXT);
+    CREATE TABLE creations(creation_id TEXT,game_id TEXT,owner_id TEXT,template TEXT,repo_id INTEGER,state TEXT,error TEXT,reserve_step TEXT,repo_step TEXT,scaffold_step TEXT,owner_step TEXT);
+    CREATE TABLE legacy_game_adoptions(game_id TEXT,repo_id INTEGER);
+    CREATE TABLE trusted_releases(game_id TEXT);
+    CREATE TABLE trusted_release_history(game_id TEXT);
+    CREATE TABLE first_provider_publication(game_id TEXT);
+    CREATE TABLE dynamic_release_registrations(game_id TEXT,repo_id INTEGER,worker_key TEXT,state TEXT);
+  `);
+  f.db
+    .prepare('INSERT INTO games VALUES(?,?,?,?)')
+    .run(input.gameId, 'progamestore-online/' + input.gameId, input.ownerId, 'ready');
+  f.db
+    .prepare('INSERT INTO creations VALUES(?,?,?,?,?,?,NULL,?,?,?,?)')
+    .run(
+      input.creationId,
+      input.gameId,
+      input.ownerId,
+      input.template,
+      repoId,
+      'complete',
+      'done',
+      'done',
+      'done',
+      'done',
+    );
+  const operator = {
+    enabled: true,
+    profile: 'stateful-first-v1',
+    mode: 'mock-only',
+    authorizationId: input.creationId,
+    expiresAt: Date.now() + 60000,
+    accountId: input.accountId,
+    zoneId: input.zoneId,
+    provisionCredentialMode: 'separate-central-provisioner',
+    updateCredentialMode: 'separate-central-updater',
+    reusableWorkflowSha: input.reusableWorkflowSha,
+    allowGitHubArtifactStoragePool: true,
+    reviewedTemplates: [
+      {
+        template: input.template,
+        templateRepoId: input.templateRepoId,
+        templateSha: input.templateSha,
+      },
+    ],
+    protectedSlugs: [],
+    approvedWildcardDnsId: '9'.repeat(32),
+  };
+  const wfp = {
+    profile: 'stateful-wfp-first-v1',
+    mode: 'mock-only',
+    authorizationId: input.creationId,
+    expiresAt: operator.expiresAt,
+    accountId: input.accountId,
+    zoneId: input.zoneId,
+    namespaceId: 'c'.repeat(32),
+    namespaceName: 'mock-games',
+    trustedWorkers: false,
+    tokenMode: 'single-namespace-editor-only',
+    exclusiveWriter: true,
+    scopeReceiptSha256: 'e'.repeat(64),
+    dispatcherWorker: 'games-dispatcher',
+    dispatcherRouteId: '8'.repeat(32),
+    dispatcherBinding: 'GAMES',
+    dispatcherPattern: '*.progamestore.online/*',
+  };
+  const ctx = {
+    storage: f.store,
+    operatorConfig: () => operator,
+    staticConfig: () => ({}),
+    staticClaims: () => ({ complete: true, claims: [] }),
+    wfpOperatorConfig: () => wfp,
+  };
+  return { ctx, operator, wfp };
+}
+function occupancy(wfp) {
+  return {
+    accountId: input.accountId,
+    namespaceId: wfp.namespaceId,
+    namespaceName: wfp.namespaceName,
+    trustedWorkers: false,
+    scriptsComplete: true,
+    scripts: [],
+    dispatcher: {
+      worker: wfp.dispatcherWorker,
+      routeId: wfp.dispatcherRouteId,
+      binding: 'GAMES',
+      namespaceName: wfp.namespaceName,
+    },
+    hostClaimsComplete: true,
+    hostClaims: [],
+    baseline: {
+      accountId: input.accountId,
+      zoneId: input.zoneId,
+      workersComplete: true,
+      routesComplete: true,
+      customDomainsComplete: true,
+      dnsComplete: true,
+      namespacesComplete: true,
+      workers: [],
+      routes: [
+        { id: wfp.dispatcherRouteId, pattern: wfp.dispatcherPattern, script: wfp.dispatcherWorker },
+      ],
+      customDomains: [],
+      dns: [{ id: '9'.repeat(32), name: '*.progamestore.online' }],
+      namespaces: [],
+    },
+  };
+}
+async function canonicalFixture() {
+  const candidate = {
+    ...input,
+    buildBlob: await gitBlobIdentity(renderTrustedBuildWorkflow(input.gameId)),
+    callerBlob: await gitBlobIdentity(
+      renderStatefulFirstCaller(input.gameId, input.reusableWorkflowSha),
+    ),
+  };
+  const f = fixture(candidate),
+    context = canonicalContext(f);
+  return { ...f, ...context };
+}
+test('canonical first admission derives blobs and refuses registry, scope and static claim drift', async () => {
+  const { ctx, operator, db } = await canonicalFixture();
+  const result = await statefulFirstAdmission(ctx, input.gameId, input.creationId);
+  const bytes = Buffer.from(renderTrustedBuildWorkflow(input.gameId));
+  assert.equal(
+    result.policy.buildBlob,
+    createHash('sha1')
+      .update('blob ' + bytes.length + '\0')
+      .update(bytes)
+      .digest('hex'),
+  );
+  db.prepare('UPDATE games SET owner_id=?').run('other');
+  await assert.rejects(
+    () => statefulFirstAdmission(ctx, input.gameId, input.creationId),
+    /Canonical/,
+  );
+  db.prepare('UPDATE games SET owner_id=?').run(input.ownerId);
+  await assert.rejects(
+    () =>
+      statefulFirstAdmission(
+        {
+          ...ctx,
+          staticClaims: () => ({ complete: true, claims: [{ gameId: input.gameId, repoId }] }),
+        },
+        input.gameId,
+        input.creationId,
+      ),
+    /admission rejected/,
+  );
+  operator.protectedSlugs.push(input.gameId);
+  await assert.rejects(
+    () => statefulFirstAdmission(ctx, input.gameId, input.creationId),
+    /reserved/,
+  );
+});
+test('WfP namespace plan checks exact route, host, script and complete scoped inventory', async () => {
+  const { ctx, wfp } = await canonicalFixture(),
+    c = await statefulFirstAdmission(ctx, input.gameId, input.creationId);
+  const expected = wfpFirstReadOnlyPlan(c.policy, wfp);
+  assert.equal(expected.method, 'PUT');
+  assert.equal(expected.semantics, 'upsert-not-atomic-create-only');
+  assert.equal(expected.scriptName, 'pgs-' + input.creationId.replaceAll('-', ''));
+  assert.deepEqual(expected.metadata.migrations.new_sqlite_classes, ['RoomDO']);
+  const v = occupancy(wfp);
+  assert.deepEqual(assertWfpVacancy(c, wfp, v), expected);
+  assert.throws(
+    () =>
+      assertWfpVacancy(c, wfp, {
+        ...v,
+        scripts: [{ name: expected.scriptName, tag: '7'.repeat(32) }],
+      }),
+    /occupancy/,
+  );
+  assert.throws(() => assertWfpVacancy(c, wfp, { ...v, scriptsComplete: false }));
+  assert.throws(
+    () =>
+      assertWfpVacancy(c, wfp, {
+        ...v,
+        baseline: {
+          ...v.baseline,
+          routes: [
+            ...v.baseline.routes,
+            { id: '7'.repeat(32), pattern: expected.hostname + '/*', script: 'old' },
+          ],
+        },
+      }),
+    /occupancy/,
+  );
+  assert.throws(
+    () =>
+      scopedInventory(c.policy, c.operator, {
+        ...v.baseline,
+        dns: [{ id: '7'.repeat(32), name: expected.hostname }],
+      }),
+    /occupancy/,
+  );
+});
+test('WfP signed first intent is idempotent, never uploads, and blocks ordinary first acquisition', async () => {
+  const f = await canonicalFixture(),
+    scenarioRecord = scenario(f.p),
+    token = await auth(f.p);
+  const provider = { mode: 'mock-only', inventory: async () => occupancy(f.wfp) };
+  const args = [
+    f.ctx,
+    input.gameId,
+    input.creationId,
+    { gameId: input.gameId, ...scenarioRecord.body },
+    token,
+    async () => 'app-read-mock',
+    scenarioRecord.fetcher,
+    provider,
+  ];
+  const first = await prepareWfpFirst(...args);
+  assert.equal(first.disposition, 'FENCED_WITHOUT_PROVIDER_WRITE');
+  assert.equal((await prepareWfpFirst(...args)).disposition, 'ALREADY_FENCED');
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM wfp_stateful_first_audit').get().n, 1);
+  const build = await verifyInitialBuild(
+    f.state,
+    scenarioRecord.body,
+    token,
+    'app-read-mock',
+    scenarioRecord.fetcher,
+    true,
+  );
+  assert.equal(await f.fence.acquire({ pending: f.state, build }), null);
+  await assert.rejects(
+    () => prepareWfpFirst(...args.slice(0, -1), { ...provider, mode: 'live' }),
+    /refused/,
+  );
 });
