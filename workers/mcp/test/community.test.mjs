@@ -92,6 +92,14 @@ test('writes enforce game-scoped credentials and source-relative links', async (
   assert.deepEqual(events.at(-1), ['influenca', '12345']);
 });
 
+test('Meme Garden cannot publish through the general free-text writer', async () => {
+  const { events, config } = fixture();
+  config.writers = JSON.stringify({ 'meme-garden': writer });
+  config.game = async () => ({ name: 'Meme Garden', state: 'published' });
+  assert.equal((await handleCommunity(post('meme-garden', drawing), config)).status, 403);
+  assert.deepEqual(events, []);
+});
+
 test('the Influenca publisher fixes game identity and the exact public post URL', async () => {
   const { events, config } = fixture();
   const entry = {

@@ -162,6 +162,11 @@ export async function handleCommunity(request: Request, options: CommunityOption
     return response({ error: 'Method not allowed' }, 405);
   }
   if (options.disabled) return response({ error: 'Publishing is disabled' }, 503);
+  // This child-facing game must not use the general free-text publisher.
+  // A curated, approved publication path has not yet been established.
+  if (game === 'meme-garden' && request.method === 'POST') {
+    return response({ error: 'Curated publishing is unavailable' }, 403);
+  }
   if (
     !game ||
     !slug.test(game) ||

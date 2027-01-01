@@ -34,6 +34,12 @@ export {
   type GameTopbarStat,
 } from './GameTopbar.js';
 export { Leaderboard, type LeaderboardProps } from './Leaderboard.js';
+export {
+  type MemeManifest,
+  type MemeRecipe,
+  type ResolvedMemeRecipe,
+  resolveMemeRecipe,
+} from './meme-recipe.js';
 export { useSound } from './SoundContext.js';
 export { type User, useAuth } from './useAuth.js';
 export { useGameSounds } from './useGameSounds.js';
