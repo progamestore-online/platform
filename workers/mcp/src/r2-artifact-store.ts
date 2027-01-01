@@ -4,6 +4,27 @@ import {
   type ArtifactStoreRecord,
 } from './artifact-store.js';
 
+// Validate bounded standard base64 in linear time and constant auxiliary space.
+// A repeated capturing/grouped regex can overflow V8's regexp stack near the
+// publisher's existing archive limit, incorrectly fencing a valid release.
+function isCanonicalBase64(value: string): boolean {
+  if (value.length % 4 !== 0) return false;
+  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
+  const end = value.length - padding;
+  let last = 0;
+  for (let i = 0; i < end; i++) {
+    const c = value.charCodeAt(i);
+    if (c >= 65 && c <= 90) last = c - 65;
+    else if (c >= 97 && c <= 122) last = c - 97 + 26;
+    else if (c >= 48 && c <= 57) last = c - 48 + 52;
+    else if (c === 43) last = 62;
+    else if (c === 47) last = 63;
+    else return false;
+  }
+  // btoa emits zero unused bits in the final padded sextet.
+  return padding === 0 || (padding === 1 ? (last & 3) === 0 : (last & 15) === 0);
+}
+
 /** Stores each immutable attempt as artifact/<attempt-id>.json in the injected bucket. */
 export class R2ArtifactStoreBackend implements ArtifactStoreBackend {
   private readonly bucket: R2Bucket;
@@ -53,9 +74,7 @@ export class R2ArtifactStoreBackend implements ArtifactStoreBackend {
         value.version !== 1 ||
         typeof value.archiveBase64 !== 'string' ||
         value.archiveBase64.length > Math.ceil((20 * 1024 * 1024) / 3) * 4 ||
-        !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
-          value.archiveBase64,
-        ) ||
+        !isCanonicalBase64(value.archiveBase64) ||
         !Array.isArray(value.manifest) ||
         typeof value.archiveSha256 !== 'string' ||
         typeof value.manifestSha256 !== 'string'

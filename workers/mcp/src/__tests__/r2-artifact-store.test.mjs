@@ -68,3 +68,49 @@ test('rejects invalid keys and corrupt records', async () => {
   bucket.objects.set('artifact/bad.json', '{');
   await assert.rejects(store.get('bad'), { code: 'INTEGRITY' });
 });
+
+test('R2 reload accepts a near-limit 4,086,869-byte release archive without regexp stack overflow', async () => {
+  const bucket = bucketStub(),
+    store = new R2ArtifactStoreBackend(bucket);
+  const archive = new Uint8Array(4_086_869).fill(235);
+  const large = { ...record, archive, archiveSha256: digest(archive) };
+  assert.equal(await store.create('near-limit-release', large), true);
+  assert.deepEqual(await store.get('near-limit-release'), large);
+});
+test('R2 reload rejects malformed charset, padding, and noncanonical trailing bits', async () => {
+  const bucket = bucketStub(),
+    store = new R2ArtifactStoreBackend(bucket);
+  await store.create('malformed', record);
+  const key = 'artifact/malformed.json';
+  const valid = JSON.parse(bucket.objects.get(key));
+  for (const archiveBase64 of [
+    'A===',
+    'AA=A',
+    'AA==AAAA',
+    'AAA',
+    'AA',
+    'AAAAA',
+    'AA-_',
+    'AA A',
+    'AA\nA',
+    'AAAA\n',
+    'AAéA',
+    'AAB=',
+    'AB==',
+  ]) {
+    bucket.objects.set(key, JSON.stringify({ ...valid, archiveBase64 }));
+    await assert.rejects(store.get('malformed'), { code: 'INTEGRITY' }, archiveBase64);
+  }
+});
+test('R2 reload retains the existing base64 and record length bounds', async () => {
+  const bucket = bucketStub(),
+    store = new R2ArtifactStoreBackend(bucket);
+  await store.create('overflow', record);
+  const key = 'artifact/overflow.json';
+  const valid = JSON.parse(bucket.objects.get(key));
+  const maxBase64 = Math.ceil((20 * 1024 * 1024) / 3) * 4;
+  for (const length of [maxBase64 + 4, 30 * 1024 * 1024 + 4]) {
+    bucket.objects.set(key, JSON.stringify({ ...valid, archiveBase64: 'A'.repeat(length) }));
+    await assert.rejects(store.get('overflow'), { code: 'INTEGRITY' });
+  }
+});
