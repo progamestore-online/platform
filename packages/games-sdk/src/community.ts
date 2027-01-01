@@ -13,6 +13,8 @@ export interface CommunityPost {
   topic: string;
   text: string;
   author?: string;
+  /** Reserved for an approved public creator identifier; not currently populated. */
+  creatorId?: string;
   url?: string;
   previewUrl?: string;
   postedAt: string;
@@ -42,8 +44,10 @@ export async function getRelatedCommunityPosts(
   const game = match[1];
   const relatedTo = match[2];
   if (!game || !relatedTo) throw new Error('Invalid community post or limit');
+  if (!SUPPORTED_COMMUNITY_SOURCES.some((source) => source === game))
+    throw new Error('Unsupported community source');
   const page = await listCommunityPosts({ game, relatedTo, ...(audience ? { audience } : {}) });
-  return page.posts.slice(0, limit);
+  return page.posts.filter((post) => post.game === game).slice(0, limit);
 }
 
 /** Look up a public post by its stable game and source identifiers. */

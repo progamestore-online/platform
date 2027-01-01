@@ -9,15 +9,27 @@ afterEach(() => vi.unstubAllGlobals());
 
 it('requests a bounded related page using both source identifiers and child mode', async () => {
   const fetch = vi.fn(
-    async () => new Response(JSON.stringify({ posts: [{ id: 1 }, { id: 2 }], next: null })),
+    async () =>
+      new Response(
+        JSON.stringify({
+          posts: [
+            { id: 1, game: 'influenca' },
+            { id: 2, game: 'meme-garden' },
+          ],
+          next: null,
+        }),
+      ),
   );
   vi.stubGlobal('fetch', fetch);
-  expect(await getRelatedCommunityPosts('influenca:post_1', 1, 'child')).toEqual([{ id: 1 }]);
+  expect(await getRelatedCommunityPosts('influenca:post_1', 2, 'child')).toEqual([
+    { id: 1, game: 'influenca' },
+  ]);
   const url = new URL(fetch.mock.calls[0][0] as unknown as URL);
   expect(url.searchParams.get('game')).toBe('influenca');
   expect(url.searchParams.get('relatedTo')).toBe('post_1');
   expect(url.searchParams.get('audience')).toBe('child');
   await expect(getRelatedCommunityPosts('post_1')).rejects.toThrow();
+  await expect(getRelatedCommunityPosts('meme-garden:post_1')).rejects.toThrow();
   await expect(getRelatedCommunityPosts('influenca:post_1', 25)).rejects.toThrow();
   expect(SUPPORTED_COMMUNITY_SOURCES).toEqual(['canvas-club', 'influenca']);
 });

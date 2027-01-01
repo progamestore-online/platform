@@ -13,6 +13,7 @@ import {
   publishInfluencaPost,
   removeInfluencaPost,
 } from './community.js';
+import { SUPPORTED_COMMUNITY_SOURCES } from './community-route.js';
 import { creationStatus } from './creation.js';
 import { githubToken } from './github-app.js';
 import { withBoundedBody, withOriginPolicy, withRateLimits } from './guards.js';
@@ -68,6 +69,8 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
       },
       async ({ game, source_id, before, audience }) =>
         result(async () => {
+          if (!SUPPORTED_COMMUNITY_SOURCES.some((source) => source === game))
+            throw new Error('Unsupported community source');
           const url = new URL('https://example.invalid/v1/community/posts');
           url.searchParams.set('game', game);
           url.searchParams.set('relatedTo', source_id);
