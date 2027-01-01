@@ -63,11 +63,21 @@ export interface ReleaseTarget {
   template: string;
   repoId: number;
 }
+export interface ReleaseEvidence {
+  versionId: string;
+  routeId: string;
+  artifactId: number;
+  runId: number;
+  artifactDigest: string;
+  proofPath: string;
+  proofSha256: string;
+}
 export interface ReleaseReceipt {
   sha: string;
   deploymentId: string;
   deployedAt: string;
   source: 'automatic';
+  evidence?: ReleaseEvidence;
 }
 export interface ReceiptKV {
   put(key: string, value: string): Promise<void>;
@@ -108,6 +118,8 @@ export interface ReleaseState extends ReleaseTarget {
   artifactSha: string | null;
   receipt: ReleaseReceipt | null;
   error: string | null;
+  attemptId?: string | null;
+  pendingEvidence?: ReleaseEvidence | null;
 }
 export interface ReleaseStore {
   getRelease(gameId: string): Promise<ReleaseState | null>;
@@ -422,7 +434,7 @@ export class CloudflareWorkerProvider {
       !/^[a-f0-9]{32}$/.test(r.accountId) ||
       !/^[a-f0-9]{32}$/.test(r.zoneId) ||
       !route ||
-      r.workerName !== `pro${route[1]}` ||
+      !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(r.workerName) ||
       !r.routeId ||
       r.routeId !== evidence.routeId ||
       !uuid.test(evidence.versionId) ||
@@ -501,13 +513,97 @@ export class CloudflareWorkerProvider {
     }
   }
 
-  /** Transport for an already authenticated, fenced attempt. Not wired to runtime routes. */
+  /** Recover only an actual deployment of the version recorded before an
+   * activation attempt. Never submit another deployment during recovery. */
+  async recoverCurrentDeployment(versionId: string, sha: string): Promise<string | null> {
+    const r = this.registered;
+    if (
+      !this.credential ||
+      !/^[a-f0-9]{32}$/.test(r.accountId) ||
+      !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(r.workerName) ||
+      !r.routeId ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(versionId)
+    )
+      return null;
+    try {
+      const res = await this.fetchFn(
+        `https://api.cloudflare.com/client/v4/accounts/${r.accountId}/workers/scripts/${r.workerName}/deployments`,
+        {
+          headers: { Authorization: `Bearer ${this.credential}` },
+          redirect: 'error',
+          signal: AbortSignal.timeout(10000),
+        },
+      );
+      if (!res.ok) return null;
+      const body = (await res.json()) as {
+        success?: unknown;
+        result?: { deployments?: Array<{ id?: unknown }> };
+      };
+      const deploymentId = body.result?.deployments?.[0]?.id;
+      if (body.success !== true || typeof deploymentId !== 'string') return null;
+      return (await this.verifyCurrentDeployment({
+        versionId,
+        deploymentId,
+        routeId: r.routeId,
+        sha,
+      }))
+        ? deploymentId
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Hash a bounded public asset on the registered route, without provider credentials. */
+  async publicAssetHash(path: string): Promise<string | null> {
+    if (
+      !/^[A-Za-z0-9_./-]{1,240}$/.test(path) ||
+      path.split('/').some((part) => !part || part === '.' || part === '..') ||
+      !/^([a-z][a-z0-9-]{0,46}[a-z0-9])\.progamestore\.online\/\*$/.test(
+        this.registered.routePattern,
+      )
+    )
+      throw new Error('Invalid public proof asset');
+    const url = `https://${this.registered.routePattern.slice(0, -2)}/${path}`;
+    const response = await this.fetchFn(url, {
+      headers: { 'Cache-Control': 'no-cache' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
+    });
+    if (response.status === 404) return null;
+    if (!response.ok || !response.body) throw new Error('Public asset read failed');
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      size += part.value.byteLength;
+      if (size > 5 * 1024 * 1024) {
+        await reader.cancel();
+        throw new Error('Public asset too large');
+      }
+      chunks.push(part.value);
+    }
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) =>
+      b.toString(16).padStart(2, '0'),
+    ).join('');
+  }
+
+  /** Transport for an already authenticated, fenced attempt. */
   async publishVerified(
     store: VerifiedArtifactStore,
     attemptId: string,
     expectedDigest: string,
     sourceSha: string,
     changedAsset: { path: string; previousSha256: string | null },
+    beforeActivate?: (versionId: string) => Promise<void>,
   ): Promise<{ versionId: string; deploymentId: string; routeId: string }> {
     const r = this.registered;
     if (
@@ -517,7 +613,7 @@ export class CloudflareWorkerProvider {
       !/^[a-f0-9]{32}$/.test(r.accountId) ||
       !/^[a-f0-9]{32}$/.test(r.zoneId) ||
       !/^([a-z][a-z0-9-]{0,46}[a-z0-9])\.progamestore\.online\/\*$/.test(r.routePattern) ||
-      r.workerName !== `pro${r.routePattern.split('.')[0]}` ||
+      !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(r.workerName) ||
       !r.routeId ||
       !changedAsset ||
       (changedAsset.previousSha256 !== null &&
@@ -544,6 +640,8 @@ export class CloudflareWorkerProvider {
       throw new Error('Missing changed asset or main module');
     if (!(await this.verifyDeployedTarget()))
       throw new Error('Cloudflare target verification failed');
+    // Validate all version metadata before the first provider write.
+    await this.createAssetMetadata(r, 'preflight-only');
     const completion = await uploadCloudflareAssets(
       r,
       this.credential,
@@ -583,6 +681,8 @@ export class CloudflareWorkerProvider {
       return result.result.id;
     };
     const versionId = await post(`${base}/versions`, form);
+    // Reconfirm the lease and current source immediately before changing traffic.
+    if (beforeActivate) await beforeActivate(versionId);
     const deploymentId = await post(
       `${base}/deployments`,
       JSON.stringify({

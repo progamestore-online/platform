@@ -476,3 +476,77 @@ test('a failed attempt requires reconciliation before any retry', async () => {
     sha,
   });
 });
+
+test('authentic uploaded version checkpoint fences the recovery receipt and cannot be replaced', async () => {
+  const { store, db } = registry();
+  const record = await store.reserveCreation(input);
+  await store.updateCreation(record.creationId, {
+    state: 'complete',
+    reserveStep: 'done',
+    repoStep: 'done',
+    scaffoldStep: 'done',
+    ownerStep: 'done',
+    repoId: 123,
+    error: null,
+  });
+  db.prepare(
+    "INSERT INTO games(id, name, repo, owner_id, state) VALUES ('new-game', 'New', 'progamestore-online/new-game', 'owner', 'ready')",
+  ).run();
+  const sha = 'a'.repeat(40);
+  const attempt = (await store.beginRelease('new-game', 'owner', sha)).attemptId;
+  const evidence = {
+    versionId: '11111111-1111-4111-8111-111111111111',
+    routeId: '3'.repeat(32),
+    artifactId: 42,
+    runId: 7,
+    artifactDigest: `sha256:${'4'.repeat(64)}`,
+    proofPath: 'index.html',
+    proofSha256: '5'.repeat(64),
+  };
+  const receipt = {
+    sha,
+    deploymentId: '22222222-2222-4222-8222-222222222222',
+    deployedAt: '2027-01-01T00:00:00Z',
+    source: 'automatic',
+    evidence,
+  };
+  await assert.rejects(store.finishRelease('new-game', sha, attempt, receipt), /STALE_ATTEMPT/);
+  await assert.rejects(
+    store.recordReleaseVersion('new-game', sha, 'wrong-attempt', evidence),
+    /STALE_ATTEMPT/,
+  );
+  await store.recordReleaseVersion('new-game', sha, attempt, evidence);
+  await assert.rejects(
+    store.recordReleaseVersion('new-game', sha, attempt, evidence),
+    /STALE_ATTEMPT/,
+  );
+  await store.assertReleaseAttempt('new-game', sha, attempt);
+  await assert.rejects(store.reconcileRelease('new-game', sha, attempt, receipt), /STALE_ATTEMPT/);
+  await store.failRelease('new-game', sha, attempt);
+  assert.deepEqual((await store.getRelease('new-game')).pendingEvidence, evidence);
+  await assert.rejects(store.assertReleaseAttempt('new-game', sha, attempt), /STALE_ATTEMPT/);
+  await assert.rejects(
+    store.reconcileRelease('new-game', sha, attempt, {
+      ...receipt,
+      evidence: { ...evidence, proofSha256: '6'.repeat(64) },
+    }),
+    /STALE_ATTEMPT/,
+  );
+  await store.reconcileRelease('new-game', sha, attempt, receipt);
+  assert.deepEqual((await store.getRelease('new-game')).receipt, receipt);
+  assert.deepEqual((await store.beginRelease('new-game', 'owner', sha)).receipt, receipt);
+  await assert.rejects(store.reconcileRelease('new-game', sha, attempt, receipt), /STALE_ATTEMPT/);
+  const nextSha = 'b'.repeat(40);
+  const next = (await store.beginRelease('new-game', 'owner', nextSha)).attemptId;
+  const nextEvidence = { ...evidence, versionId: '33333333-3333-4333-8333-333333333333' };
+  const nextReceipt = {
+    ...receipt,
+    sha: nextSha,
+    deploymentId: '44444444-4444-4444-8444-444444444444',
+    evidence: nextEvidence,
+  };
+  await store.recordReleaseVersion('new-game', nextSha, next, nextEvidence);
+  await store.finishRelease('new-game', nextSha, next, nextReceipt);
+  assert.deepEqual((await store.getRelease('new-game')).receipt, nextReceipt);
+  assert.deepEqual((await store.beginRelease('new-game', 'owner', nextSha)).receipt, nextReceipt);
+});

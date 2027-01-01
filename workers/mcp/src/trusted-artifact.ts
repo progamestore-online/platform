@@ -9,10 +9,13 @@ export interface ArtifactRequest {
   runId: number;
   sha: string;
   artifactName: string;
+  artifactId?: number;
+  expectedDigest?: string;
+  maxBytes?: number;
 }
 
 export type ArtifactResult =
-  | { ok: true; bytes: Uint8Array; digest: string; runId: number; sha: string }
+  | { ok: true; bytes: Uint8Array; digest: string; artifactId: number; runId: number; sha: string }
   | { ok: false; reason: string };
 
 const maxBytes = 20 * 1024 * 1024;
@@ -22,6 +25,7 @@ const failure = (): ArtifactResult => ({ ok: false, reason: 'Artifact validation
 export async function extractArtifact(
   zipBuffer: ArrayBuffer,
   _policy: ArtifactPolicy,
+  expandedLimit = 50 * 1024 * 1024,
 ): Promise<Map<string, Uint8Array>> {
   const bytes = new Uint8Array(zipBuffer);
   const view = new DataView(zipBuffer);
@@ -64,7 +68,7 @@ export async function extractArtifact(
     )
       return bad();
     total += uncompressed;
-    if (total > 50 * 1024 * 1024) return bad();
+    if (total > Math.min(expandedLimit, 50 * 1024 * 1024)) return bad();
     const name = new TextDecoder('utf-8', { fatal: true }).decode(
       bytes.subarray(pos + 46, pos + 46 + nameSize),
     );
@@ -150,11 +154,13 @@ export async function fetchTrustedArtifact(
       !token
     )
       return failure();
+    const byteLimit = Math.min(request.maxBytes ?? maxBytes, maxBytes);
     const base = `https://api.github.com/repos/${policy.repo}`;
     const headers = {
       Authorization: `Bearer ${token}`,
       Accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'progamestore-mcp',
     };
     const getJson = async (path: string): Promise<unknown> => {
       const response = await fetcher(`${base}${path}`, {
@@ -227,7 +233,9 @@ export async function fetchTrustedArtifact(
       artifact.expired !== false ||
       typeof artifact.size_in_bytes !== 'number' ||
       artifact.size_in_bytes <= 0 ||
-      artifact.size_in_bytes > maxBytes ||
+      artifact.size_in_bytes > byteLimit ||
+      (request.artifactId !== undefined && artifact.id !== request.artifactId) ||
+      (request.expectedDigest !== undefined && artifact.digest !== request.expectedDigest) ||
       typeof artifact.digest !== 'string' ||
       !/^sha256:[a-f0-9]{64}$/.test(artifact.digest)
     )
@@ -264,7 +272,7 @@ export async function fetchTrustedArtifact(
       const part = await reader.read();
       if (part.done) break;
       size += part.value.byteLength;
-      if (size > maxBytes) {
+      if (size > byteLimit) {
         await reader.cancel();
         return failure();
       }
@@ -280,7 +288,14 @@ export async function fetchTrustedArtifact(
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
     const digest = `sha256:${Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
     if (digest !== artifact.digest) return failure();
-    return { ok: true, bytes, digest, runId: request.runId, sha: request.sha };
+    return {
+      ok: true,
+      bytes,
+      digest,
+      artifactId: artifact.id as number,
+      runId: request.runId,
+      sha: request.sha,
+    };
   } catch {
     return failure();
   }

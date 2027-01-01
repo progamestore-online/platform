@@ -19,6 +19,9 @@ export interface Env extends GuardEnv, GitHubCredentialEnv {
   MCP_READ_ONLY?: string;
   MCP_CREATOR_IDS?: string;
   TRUSTED_PUBLISHER_ENABLED?: string;
+  TRUSTED_PUBLISHER_REGISTRATIONS?: string;
+  TRUSTED_PUBLISHER_CF_TOKEN?: string;
+  TRUSTED_PUBLISHER_ARTIFACTS?: R2Bucket;
 }
 export interface McpProps extends Record<string, unknown> {
   token?: string;

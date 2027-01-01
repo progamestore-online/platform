@@ -57,8 +57,11 @@ export async function parseArtifactManifest(
     total += input.byteLength;
     if (input.byteLength > 5 * 1024 * 1024 || total > 50 * 1024 * 1024)
       throw new Error('Artifact too large');
-    const bytes = new Uint8Array(input);
-    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    // The extractor owns this buffer; consumers treat it as immutable.
+    const bytes = input;
+    const hash = new Uint8Array(
+      await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>),
+    );
     const sha256 = Array.from(hash, (b) => b.toString(16).padStart(2, '0')).join('');
     result[match[1] === 'modules' ? 'modules' : 'assets'].push({
       path: match[2],

@@ -1,0 +1,510 @@
+import assert from 'node:assert/strict';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { register } from 'node:module';
+import { test } from 'node:test';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+
+register(
+  `data:text/javascript,${encodeURIComponent(`export async function resolve(s,c,n){return s.startsWith('.') && s.endsWith('.js') && c.parentURL?.includes('/src/') ? n(s.slice(0,-3)+'.ts',c) : n(s,c)}`)}`,
+);
+const { handleTrustedPublisher } = await import('../src/trusted-publisher.ts');
+const key = await generateKeyPair('RS256', { extractable: true });
+const appKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
+  type: 'pkcs1',
+  format: 'pem',
+});
+const jwk = { ...(await exportJWK(key.publicKey)), kid: 'publisher-test', alg: 'RS256' };
+const _original = globalThis.fetch;
+globalThis.fetch = async (url) => {
+  assert.equal(String(url), 'https://token.actions.githubusercontent.com/.well-known/jwks');
+  return Response.json({ keys: [jwk] });
+};
+const sourceSha = 'a'.repeat(40);
+const releaseSha = 'b'.repeat(40);
+const pin = 'c'.repeat(40);
+const workflowBlob = 'd'.repeat(40);
+const proof = '<html>new actual asset</html>';
+const marker = `${sourceSha}\n`;
+const versionId = '11111111-1111-4111-8111-111111111111';
+const deploymentId = '22222222-2222-4222-8222-222222222222';
+const routeId = '3'.repeat(32);
+const registration = {
+  gameId: 'test-game',
+  repoId: 123,
+  audience: 'https://mcp.progamestore.online/release',
+  jobWorkflowRef: `progamestore-online/platform/.github/workflows/publisher.yml@${pin}`,
+  jobWorkflowSha: pin,
+  releaseWorkflowPath: '.github/workflows/release.yml',
+  buildWorkflowPath: '.github/workflows/build.yml',
+  buildWorkflowBlobSha: workflowBlob,
+  buildJobName: 'Build and test',
+  buildRequiredSteps: ['Build', 'Test', 'Upload'],
+  artifactName: 'bundle',
+  proofPath: 'index.html',
+  target: {
+    accountId: '1'.repeat(32),
+    zoneId: '2'.repeat(32),
+    routeId,
+    workerName: 'legacy-registered-worker',
+    routePattern: 'test-game.progamestore.online/*',
+    bindings: ['ASSETS'],
+    bindingResources: [{ name: 'ASSETS', type: 'assets' }],
+    mainModule: 'main.mjs',
+    compatibilityDate: '2025-01-01',
+    compatibilityFlags: [],
+    assetConfig: {
+      html_handling: 'auto-trailing-slash',
+      not_found_handling: 'single-page-application',
+      run_worker_first: false,
+    },
+  },
+};
+function zip(entries) {
+  const parts = [],
+    directories = [];
+  let offset = 0;
+  for (const [path, val] of entries) {
+    const filename = Buffer.from(path),
+      content = Buffer.from(val);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50);
+    local.writeUInt32LE(content.length, 18);
+    local.writeUInt32LE(content.length, 22);
+    local.writeUInt16LE(filename.length, 26);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50);
+    central.writeUInt32LE(content.length, 20);
+    central.writeUInt32LE(content.length, 24);
+    central.writeUInt16LE(filename.length, 28);
+    central.writeUInt32LE(offset, 42);
+    parts.push(local, filename, content);
+    directories.push(central, filename);
+    offset += local.length + filename.length + content.length;
+  }
+  const body = Buffer.concat(parts),
+    directory = Buffer.concat(directories);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(body.length, 16);
+  return Buffer.concat([body, directory, end]);
+}
+const archive = zip([
+  ['modules/main.mjs', 'export default {fetch(){return new Response("ok")}}'],
+  ['assets/pgs-build-id.txt', marker],
+  ['assets/index.html', proof],
+]);
+const artifactDigest = `sha256:${createHash('sha256').update(archive).digest('hex')}`;
+const body = {
+  gameId: registration.gameId,
+  sourceSha,
+  buildRunId: 7,
+  artifactId: 42,
+  artifactDigest,
+};
+async function token(overrides = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  return await new SignJWT({
+    iss: 'https://token.actions.githubusercontent.com',
+    aud: registration.audience,
+    sub: 'repo:progamestore-online/test-game:ref:refs/heads/main',
+    iat: now,
+    nbf: now - 1,
+    exp: now + 300,
+    repository: 'progamestore-online/test-game',
+    repository_id: '123',
+    ref: 'refs/heads/main',
+    event_name: 'workflow_run',
+    workflow_ref: 'progamestore-online/test-game/.github/workflows/release.yml@refs/heads/main',
+    workflow_sha: releaseSha,
+    sha: releaseSha,
+    job_workflow_ref: registration.jobWorkflowRef,
+    job_workflow_sha: pin,
+    run_id: '8',
+    ...overrides,
+  })
+    .setProtectedHeader({ alg: 'RS256', kid: jwk.kid })
+    .sign(key.privateKey);
+}
+async function request(overrides = {}, claims = {}, endpoint = '/release') {
+  return new Request(`https://mcp.progamestore.online${endpoint}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${await token(claims)}` },
+    body: JSON.stringify({ ...body, ...overrides }),
+  });
+}
+
+function scenario(bad = '') {
+  const objects = new Map();
+  const config = {
+    TRUSTED_PUBLISHER_ENABLED: 'true',
+    TRUSTED_PUBLISHER_REGISTRATIONS: JSON.stringify([registration]),
+    TRUSTED_PUBLISHER_CF_TOKEN: 'synthetic-cf-token',
+    GITHUB_APP_ID: '123',
+    GITHUB_APP_INSTALLATION_ID: '456',
+    GITHUB_APP_PRIVATE_KEY: appKey,
+    TRUSTED_PUBLISHER_ARTIFACTS: {
+      async put(key, value, options) {
+        assert.equal(options.onlyIf.get('If-None-Match'), '*');
+        if (objects.has(key)) return null;
+        objects.set(key, value);
+        return { key };
+      },
+      async get(key) {
+        const value = objects.get(key);
+        return value === undefined
+          ? null
+          : { size: Buffer.byteLength(value), json: async () => JSON.parse(value) };
+      },
+    },
+  };
+  const state = {
+    gameId: registration.gameId,
+    ownerId: 'owner',
+    repo: 'progamestore-online/test-game',
+    repoId: 123,
+    phase: 'CREATED',
+    receipt: null,
+    artifactSha: null,
+  };
+  let activations = 0,
+    uploads = 0,
+    fenceCount = 0,
+    calls = 0;
+  const registry = {
+    async getRelease() {
+      return structuredClone(state);
+    },
+    async beginRelease() {
+      if (state.phase === 'RECOVERY_REQUIRED') return { status: 'RECOVERY_REQUIRED' };
+      if (state.phase === 'DEPLOYING') return { status: 'IN_FLIGHT' };
+      if (state.phase === 'DEPLOYED') return { status: 'COMPLETED', receipt: state.receipt };
+      state.phase = 'DEPLOYING';
+      state.artifactSha = sourceSha;
+      state.attemptId = 'attempt-1';
+      return { status: 'ACQUIRED', attemptId: 'attempt-1', leaseExpiresAt: 9999999999 };
+    },
+    async assertReleaseAttempt(_g, sha, attempt) {
+      assert.equal(sha, sourceSha);
+      assert.equal(attempt, 'attempt-1');
+      fenceCount++;
+      if (bad === 'stale-fence' && fenceCount > 1) throw Error('stale');
+    },
+    async recordReleaseVersion(_g, sha, attempt, evidence) {
+      assert.equal(sha, sourceSha);
+      assert.equal(attempt, state.attemptId);
+      assert.equal(state.phase, 'DEPLOYING');
+      assert.equal(state.pendingEvidence, undefined);
+      state.pendingEvidence = evidence;
+    },
+    async reconcileRelease(_g, sha, attempt, receipt) {
+      assert.equal(state.phase, 'RECOVERY_REQUIRED');
+      assert.equal(sha, sourceSha);
+      assert.equal(attempt, state.attemptId);
+      assert.deepEqual(receipt.evidence, state.pendingEvidence);
+      assert.equal(receipt.deploymentId, deploymentId);
+      state.phase = 'DEPLOYED';
+      state.receipt = receipt;
+    },
+    async finishRelease(_g, sha, attempt, receipt) {
+      assert.equal(sha, sourceSha);
+      assert.equal(attempt, 'attempt-1');
+      if (bad === 'stale-finish') throw Error('stale');
+      assert.deepEqual(receipt.evidence, state.pendingEvidence);
+      state.phase = 'DEPLOYED';
+      state.receipt = receipt;
+    },
+    async failRelease() {
+      state.phase = 'RECOVERY_REQUIRED';
+    },
+  };
+  const fetcher = async (url, init = {}) => {
+    calls++;
+    const u = new URL(url),
+      path = u.pathname;
+    const method = init.method ?? 'GET';
+    if (u.hostname === 'api.github.com') {
+      if (path === '/app/installations/456')
+        return Response.json({
+          id: 456,
+          account: { login: 'progamestore-online', type: 'Organization' },
+          suspended_at: null,
+        });
+      if (path === '/app/installations/456/access_tokens') {
+        const req = JSON.parse(init.body);
+        assert.deepEqual(req.repositories, ['test-game']);
+        assert.deepEqual(req.permissions, { contents: 'read', actions: 'read', metadata: 'read' });
+        return Response.json({
+          token: 'synthetic-app-token',
+          expires_at: new Date(Date.now() + 3600000).toISOString(),
+          repositories: [{ full_name: 'progamestore-online/test-game' }],
+          permissions: req.permissions,
+        });
+      }
+      assert.equal(init.headers.Authorization, 'Bearer synthetic-app-token');
+      if (path.endsWith('/actions/runs/8'))
+        return Response.json({
+          id: 8,
+          path: registration.releaseWorkflowPath,
+          event: 'workflow_run',
+          status: 'in_progress',
+          head_sha: bad === 'release-sha' ? sourceSha : releaseSha,
+          head_branch: 'main',
+          repository: { id: 123 },
+          head_repository: { id: 123 },
+        });
+      if (path.endsWith('/commits/main')) return Response.json({ sha: sourceSha });
+      if (path.includes('/contents/'))
+        return Response.json({
+          type: 'file',
+          path: registration.buildWorkflowPath,
+          sha: bad === 'workflow-blob' ? sourceSha : workflowBlob,
+        });
+      if (path.endsWith('/actions/runs/7/jobs'))
+        return Response.json({
+          total_count: 1,
+          jobs: [
+            {
+              name: registration.buildJobName,
+              run_id: 7,
+              head_sha: sourceSha,
+              status: 'completed',
+              conclusion: 'success',
+              steps: registration.buildRequiredSteps.map((name) => ({
+                name,
+                status: 'completed',
+                conclusion: bad === 'skipped-test' && name === 'Test' ? 'skipped' : 'success',
+              })),
+            },
+          ],
+        });
+      if (path === '/repos/progamestore-online/test-game')
+        return Response.json({
+          id: 123,
+          full_name: 'progamestore-online/test-game',
+          default_branch: 'main',
+        });
+      if (path.endsWith('/actions/runs/7'))
+        return Response.json({
+          id: 7,
+          path: registration.buildWorkflowPath,
+          event: 'push',
+          status: 'completed',
+          conclusion: bad === 'failed-build' ? 'failure' : 'success',
+          head_sha: sourceSha,
+          head_branch: 'main',
+          repository: { id: 123 },
+          head_repository: { id: 123 },
+        });
+      if (path.endsWith('/actions/runs/7/artifacts'))
+        return Response.json({
+          total_count: 1,
+          artifacts: [
+            {
+              id: 42,
+              name: 'bundle',
+              expired: false,
+              size_in_bytes: archive.length,
+              digest: artifactDigest,
+            },
+          ],
+        });
+      if (path.endsWith('/actions/artifacts/42/zip'))
+        return new Response(null, {
+          status: 302,
+          headers: {
+            location:
+              bad === 'redirect'
+                ? 'https://unknown.invalid/foo'
+                : 'https://objects.githubusercontent.com/foo',
+          },
+        });
+    }
+    if (u.hostname === 'objects.githubusercontent.com') {
+      assert.equal(init.headers, undefined);
+      return new Response(archive);
+    }
+    if (u.hostname === 'test-game.progamestore.online') {
+      assert.equal(init.headers.Authorization, undefined);
+      if (path === '/index.html')
+        return new Response(
+          activations ? (bad === 'wrong-asset' ? 'wrong' : proof) : '<html>old asset</html>',
+        );
+      if (path === '/pgs-build-id.txt')
+        return new Response(bad === 'wrong-marker' ? 'wrong' : marker);
+    }
+    if (u.hostname === 'api.cloudflare.com') {
+      assert.equal(init.headers.Authorization, 'Bearer synthetic-cf-token');
+      const t = registration.target;
+      if (path.includes('/workers/scripts/'))
+        assert.ok(path.includes('/workers/scripts/legacy-registered-worker/'));
+      if (path.endsWith('/settings'))
+        return Response.json({ success: true, result: { bindings: t.bindingResources } });
+      if (path.endsWith('/workers/routes'))
+        return Response.json({
+          success: true,
+          result: [
+            {
+              id: routeId,
+              pattern: t.routePattern,
+              script: bad === 'wrong-target' ? 'unknown' : t.workerName,
+            },
+          ],
+        });
+      if (path.endsWith(`/workers/routes/${routeId}`))
+        return Response.json({
+          success: true,
+          result: { id: routeId, pattern: t.routePattern, script: t.workerName },
+        });
+      if (path.endsWith('/assets-upload-session')) {
+        assert.equal(method, 'POST');
+        assert.deepEqual(Object.keys(JSON.parse(init.body).manifest).sort(), [
+          '/index.html',
+          '/pgs-build-id.txt',
+        ]);
+        return Response.json({ success: true, result: { jwt: 'completion', buckets: [] } });
+      }
+      if (path.endsWith('/versions') && method === 'POST') {
+        uploads++;
+        const meta = JSON.parse(await init.body.get('metadata').text());
+        assert.deepEqual(meta.bindings, t.bindingResources);
+        assert.equal(meta.main_module, t.mainModule);
+        return Response.json({ success: true, result: { id: versionId } });
+      }
+      if (path.endsWith('/deployments') && method === 'POST') {
+        activations++;
+        assert.ok(fenceCount >= 2);
+        assert.equal(state.pendingEvidence.versionId, versionId);
+        if (bad === 'lost-response') throw Error('network lost after deployment');
+        assert.equal(JSON.parse(init.body).versions[0].version_id, versionId);
+        return Response.json({ success: true, result: { id: deploymentId } });
+      }
+      if (path.endsWith(`/versions/${versionId}`))
+        return Response.json({ success: true, result: { id: versionId } });
+      if (path.endsWith('/deployments'))
+        return Response.json({
+          success: true,
+          result: {
+            deployments: [
+              {
+                id: deploymentId,
+                strategy: 'percentage',
+                versions: [{ version_id: versionId, percentage: 100 }],
+              },
+            ],
+          },
+        });
+    }
+    assert.fail(`Unexpected synthetic fetch ${u.hostname}${path}`);
+  };
+  return {
+    config,
+    registry,
+    fetcher,
+    get state() {
+      return state;
+    },
+    get calls() {
+      return calls;
+    },
+    get activations() {
+      return activations;
+    },
+    get uploads() {
+      return uploads;
+    },
+  };
+}
+test('real route remains disabled until complete reviewed config; no fetches', async () => {
+  const s = scenario();
+  for (const config of [
+    {},
+    { ...s.config, TRUSTED_PUBLISHER_ENABLED: 'false' },
+    { ...s.config, MCP_READ_ONLY: '1' },
+    { ...s.config, TRUSTED_PUBLISHER_ARTIFACTS: undefined },
+  ]) {
+    assert.equal(
+      (await handleTrustedPublisher(await request(), config, s.registry, s.fetcher)).status,
+      503,
+    );
+  }
+  assert.equal(s.calls, 0);
+});
+test('complete trusted release transport and readback use independent release/build SHA and registered worker', async () => {
+  const s = scenario();
+  const response = await handleTrustedPublisher(await request(), s.config, s.registry, s.fetcher);
+  assert.equal(response.status, 200, JSON.stringify(s.state));
+  const data = await response.json();
+  assert.equal(data.receipt.deploymentId, deploymentId);
+  assert.equal(data.receipt.evidence.versionId, versionId);
+  assert.equal(data.receipt.evidence.artifactDigest, artifactDigest);
+  assert.equal(data.receipt.evidence.proofSha256, createHash('sha256').update(proof).digest('hex'));
+  assert.equal(s.activations, 1);
+  const replay = await handleTrustedPublisher(await request(), s.config, s.registry, s.fetcher);
+  assert.equal(replay.status, 200);
+  assert.equal(s.activations, 1);
+  const status = await handleTrustedPublisher(
+    await request({}, {}, '/release/status'),
+    s.config,
+    s.registry,
+    s.fetcher,
+  );
+  assert.equal(status.status, 200);
+  assert.equal(s.activations, 1);
+});
+test('wrong origin workflow, failed build, skipped tests, wrong digest or redirect cannot activate', async () => {
+  for (const bad of ['release-sha', 'workflow-blob', 'skipped-test', 'failed-build', 'redirect']) {
+    const s = scenario(bad);
+    const response = await handleTrustedPublisher(await request(), s.config, s.registry, s.fetcher);
+    assert.equal(response.status, 403, bad);
+    assert.equal(s.uploads, 0, bad);
+    assert.equal(s.activations, 0, bad);
+  }
+  const s = scenario();
+  for (const claims of [
+    { event_name: 'push' },
+    { repository_id: '124' },
+    { job_workflow_sha: sourceSha },
+  ]) {
+    assert.equal(
+      (await handleTrustedPublisher(await request({}, claims), s.config, s.registry, s.fetcher))
+        .status,
+      403,
+    );
+  }
+  assert.equal(s.calls, 0);
+  assert.equal(
+    (
+      await handleTrustedPublisher(
+        await request({ artifactDigest: `sha256:${'0'.repeat(64)}` }),
+        s.config,
+        s.registry,
+        s.fetcher,
+      )
+    ).status,
+    403,
+  );
+  assert.equal(s.activations, 0);
+});
+test('failed target, stale fence, wrong public readback and stale final receipt remain fenced', async () => {
+  for (const bad of [
+    'wrong-target',
+    'stale-fence',
+    'wrong-marker',
+    'wrong-asset',
+    'stale-finish',
+    'lost-response',
+  ]) {
+    const s = scenario(bad);
+    const first = await handleTrustedPublisher(await request(), s.config, s.registry, s.fetcher);
+    assert.equal(first.status, 409, bad);
+    assert.equal(s.activations, ['wrong-target', 'stale-fence'].includes(bad) ? 0 : 1, bad);
+    assert.equal(s.state.receipt, null);
+    const count = s.activations;
+    const retry = await handleTrustedPublisher(await request(), s.config, s.registry, s.fetcher);
+    assert.equal(retry.status, ['stale-finish', 'lost-response'].includes(bad) ? 200 : 409, bad);
+    assert.equal(s.activations, count, bad);
+  }
+});

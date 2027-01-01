@@ -32,7 +32,7 @@ import type { Env, McpProps } from './tools/registration.js';
 import { deployStatus, publishGame } from './tools/release.js';
 import { toolResult as result } from './tools/result.js';
 import { publishVenueAsset, venueAssetGuide } from './tools/venue-assets.js';
-import { unavailableTrustedPublisher } from './trusted-release.js';
+import { handleTrustedPublisher } from './trusted-publisher.js';
 
 export { CommunityFeed } from './community-feed.js';
 export { SUPPORTED_COMMUNITY_SOURCES } from './community-route.js';
@@ -492,7 +492,7 @@ const mcpFetch = withOriginPolicy<Env>(
     withBoundedBody<Env>((request, env, ctx) =>
       new URL(request.url).pathname === '/release' ||
       new URL(request.url).pathname === '/release/status'
-        ? unavailableTrustedPublisher(env.TRUSTED_PUBLISHER_ENABLED)
+        ? handleTrustedPublisher(request, env, env.GAME_REGISTRY.getByName('games'))
         : new URL(request.url).pathname === '/v1/published-games'
           ? publicInventory(request, env.GAME_REGISTRY.get(env.GAME_REGISTRY.idFromName('games')))
           : provider.fetch(request, env, ctx),

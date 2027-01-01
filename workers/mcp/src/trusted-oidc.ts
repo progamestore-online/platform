@@ -58,3 +58,62 @@ export async function verifyTrustedOidc(
     return false;
   }
 }
+
+/** Verify the releasing workflow itself, not the SHA of its predecessor build. */
+export interface ReleaseInvocationPolicy {
+  audience: string;
+  repository: string;
+  repositoryId: string;
+  releaseWorkflowPath: string;
+  jobWorkflowRef: string;
+  jobWorkflowSha: string;
+}
+export async function verifyReleaseInvocation(
+  token: string,
+  policy: ReleaseInvocationPolicy,
+): Promise<{ runId: number; sha: string } | null> {
+  try {
+    if (
+      !token ||
+      token.length > 16384 ||
+      !policy.audience ||
+      !/^progamestore-online\/[a-z][a-z0-9-]{0,46}[a-z0-9]$/.test(policy.repository) ||
+      !/^[1-9][0-9]*$/.test(policy.repositoryId) ||
+      !/^\.github\/workflows\/[a-zA-Z0-9_-]+\.ya?ml$/.test(policy.releaseWorkflowPath) ||
+      !/^[a-f0-9]{40}$/.test(policy.jobWorkflowSha) ||
+      !/^progamestore-online\/[a-zA-Z0-9_.-]+\/\.github\/workflows\/[a-zA-Z0-9_.-]+\.ya?ml@[a-f0-9]{40}$/.test(
+        policy.jobWorkflowRef,
+      ) ||
+      !policy.jobWorkflowRef.endsWith(`@${policy.jobWorkflowSha}`)
+    )
+      return null;
+    const { payload } = await jwtVerify(token, jwks, {
+      issuer,
+      audience: policy.audience,
+      algorithms: ['RS256'],
+      requiredClaims: ['iss', 'aud', 'exp', 'nbf', 'iat', 'sub'],
+    });
+    const workflowRef = `${policy.repository}/${policy.releaseWorkflowPath}@refs/heads/main`;
+    if (
+      payload.aud !== policy.audience ||
+      payload.sub !== `repo:${policy.repository}:ref:refs/heads/main` ||
+      payload.repository !== policy.repository ||
+      payload.repository_id !== policy.repositoryId ||
+      payload.ref !== 'refs/heads/main' ||
+      payload.event_name !== 'workflow_run' ||
+      payload.job_workflow_ref !== policy.jobWorkflowRef ||
+      payload.job_workflow_sha !== policy.jobWorkflowSha ||
+      payload.workflow_ref !== workflowRef ||
+      typeof payload.sha !== 'string' ||
+      !/^[a-f0-9]{40}$/.test(payload.sha) ||
+      payload.workflow_sha !== payload.sha ||
+      typeof payload.run_id !== 'string' ||
+      !/^[1-9][0-9]*$/.test(payload.run_id)
+    )
+      return null;
+    const runId = Number(payload.run_id);
+    return Number.isSafeInteger(runId) ? { runId, sha: payload.sha } : null;
+  } catch {
+    return null;
+  }
+}

@@ -1,0 +1,523 @@
+import { z } from 'zod';
+import { parseArtifactManifest } from './artifact-manifest.js';
+import { VerifiedArtifactStore } from './artifact-store.js';
+import { type GitHubCredentialEnv, githubToken } from './github-app.js';
+import { R2ArtifactStoreBackend } from './r2-artifact-store.js';
+import { extractArtifact, fetchTrustedArtifact } from './trusted-artifact.js';
+import { verifyReleaseInvocation } from './trusted-oidc.js';
+import {
+  CloudflareWorkerProvider,
+  type RegisteredTarget,
+  type ReleaseEvidence,
+  type ReleaseReceipt,
+  type ReleaseStore,
+} from './trusted-release.js';
+
+/** Deliberately conservative pilot limits: the existing R2 archive encoding and
+ * ZIP extraction may temporarily hold multiple copies. Increase only after a
+ * representative worker memory profile; larger artifacts must fail before upload. */
+const maxArchive = 4 * 1024 * 1024;
+const maxExpanded = 12 * 1024 * 1024;
+const sha = z.string().regex(/^[a-f0-9]{40}$/);
+const digest = z.string().regex(/^sha256:[a-f0-9]{64}$/);
+const gameId = z.string().regex(/^[a-z][a-z0-9-]{0,46}[a-z0-9]$/);
+const workflowPath = z.string().regex(/^\.github\/workflows\/[A-Za-z0-9_-]+\.ya?ml$/);
+const path = z
+  .string()
+  .regex(/^[A-Za-z0-9_./-]{1,240}$/)
+  .refine((p) => p.split('/').every((part) => part && part !== '.' && part !== '..'));
+const name = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/);
+const workerName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/);
+const cfId = z.string().regex(/^[a-f0-9]{32}$/);
+const binding = z.discriminatedUnion('type', [
+  z.strictObject({ name, type: z.literal('kv_namespace'), namespace_id: cfId }),
+  z.strictObject({
+    name,
+    type: z.literal('durable_object_namespace'),
+    class_name: name,
+    script_name: workerName,
+  }),
+  z.strictObject({
+    name,
+    type: z.literal('service'),
+    service: workerName,
+    environment: z.string().min(1).max(128),
+    entrypoint: name.optional(),
+  }),
+  z.strictObject({ name, type: z.literal('assets') }),
+]);
+const targetSchema = z.strictObject({
+  accountId: cfId,
+  workerName,
+  zoneId: cfId,
+  routeId: cfId,
+  routePattern: z.string().regex(/^[a-z][a-z0-9-]{0,46}[a-z0-9]\.progamestore\.online\/\*$/),
+  bindings: z.array(name).min(1).max(32),
+  bindingResources: z.array(binding).min(1).max(32),
+  mainModule: path,
+  compatibilityDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  compatibilityFlags: z.array(z.string().min(1).max(128)).max(32),
+  assetConfig: z.strictObject({
+    html_handling: z.enum([
+      'auto-trailing-slash',
+      'force-trailing-slash',
+      'drop-trailing-slash',
+      'none',
+    ]),
+    not_found_handling: z.enum(['none', '404-page', 'single-page-application']),
+    run_worker_first: z.union([z.boolean(), z.array(z.string().min(1).max(240)).max(100)]),
+  }),
+});
+const registrationSchema = z.strictObject({
+  gameId,
+  repoId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  audience: z.string().min(1).max(240),
+  jobWorkflowRef: z.string().min(1).max(300),
+  jobWorkflowSha: sha,
+  releaseWorkflowPath: workflowPath,
+  buildWorkflowPath: workflowPath,
+  buildWorkflowBlobSha: sha,
+  buildJobName: z.string().min(1).max(150),
+  buildRequiredSteps: z.array(z.string().min(1).max(150)).min(2).max(20),
+  artifactName: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
+  proofPath: path.refine((p) => p !== 'pgs-build-id.txt'),
+  target: targetSchema,
+});
+type Registration = z.infer<typeof registrationSchema>;
+const requestSchema = z.strictObject({
+  gameId,
+  sourceSha: sha,
+  buildRunId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  artifactId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  artifactDigest: digest,
+});
+
+interface PublisherRegistry extends ReleaseStore {
+  assertReleaseAttempt(gameId: string, sha: string, attemptId: string): Promise<void>;
+  recordReleaseVersion(
+    gameId: string,
+    sha: string,
+    attemptId: string,
+    evidence: ReleaseEvidence,
+  ): Promise<void>;
+  reconcileRelease(
+    gameId: string,
+    sha: string,
+    attemptId: string,
+    receipt: ReleaseReceipt,
+  ): Promise<void>;
+}
+export interface PublisherConfig extends GitHubCredentialEnv {
+  TRUSTED_PUBLISHER_ENABLED?: string;
+  MCP_READ_ONLY?: string;
+  TRUSTED_PUBLISHER_REGISTRATIONS?: string;
+  TRUSTED_PUBLISHER_CF_TOKEN?: string;
+  TRUSTED_PUBLISHER_ARTIFACTS?: R2Bucket;
+}
+const json = (status: number, body: unknown) =>
+  Response.json(body, {
+    status,
+    headers: { 'Cache-Control': 'no-store' },
+  });
+
+/** Registration is platform-operator configuration, not a repo file or HTTP request field. */
+function loadRegistration(config: PublisherConfig, id: string): Registration | null {
+  try {
+    const raw = config.TRUSTED_PUBLISHER_REGISTRATIONS;
+    if (!raw || raw.length > 65536) return null;
+    const registrations = z.array(registrationSchema).min(1).max(100).parse(JSON.parse(raw));
+    const ids = new Set<string>(),
+      routes = new Set<string>(),
+      workers = new Set<string>();
+    for (const entry of registrations) {
+      const t = entry.target;
+      const workerKey = `${t.accountId}/${t.workerName}`;
+      if (
+        ids.has(entry.gameId) ||
+        routes.has(t.routePattern) ||
+        workers.has(workerKey) ||
+        t.routePattern !== `${entry.gameId}.progamestore.online/*` ||
+        entry.releaseWorkflowPath === entry.buildWorkflowPath ||
+        !entry.jobWorkflowRef.endsWith(`@${entry.jobWorkflowSha}`) ||
+        t.bindingResources.filter((b) => b.type === 'assets').length !== 1
+      )
+        return null;
+      ids.add(entry.gameId);
+      routes.add(t.routePattern);
+      workers.add(workerKey);
+    }
+    return registrations.find((entry) => entry.gameId === id) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+interface GitHubRead {
+  sha?: string;
+  id?: number;
+  type?: string;
+  path?: string;
+  status?: string;
+  event?: string;
+  head_sha?: string;
+  head_branch?: string;
+  repository?: { id?: number };
+  head_repository?: { id?: number };
+  total_count?: number;
+  jobs?: Array<{
+    name?: string;
+    run_id?: number;
+    head_sha?: string;
+    status?: string;
+    conclusion?: string;
+    steps?: Array<{ name?: string; status?: string; conclusion?: string }>;
+  }>;
+}
+async function releaseRead(
+  repo: string,
+  token: string,
+  suffix: string,
+  fetcher: typeof fetch,
+): Promise<GitHubRead> {
+  const res = await fetcher(`https://api.github.com/repos/${repo}${suffix}`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'progamestore-mcp',
+    },
+    redirect: 'error',
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error('GitHub release invocation unavailable');
+  return res.json() as Promise<GitHubRead>;
+}
+
+async function currentMain(repo: string, token: string, expected: string, fetcher: typeof fetch) {
+  const head = await releaseRead(repo, token, '/commits/main', fetcher);
+  if (head.sha !== expected) throw new Error('Source is not current main');
+}
+
+/** A successful overall run alone is not proof that the reviewed build and test
+ * steps ran. Authenticate the source workflow blob and required job/step results. */
+async function verifyCompletedBuild(
+  repo: string,
+  token: string,
+  request: z.infer<typeof requestSchema>,
+  registration: Registration,
+  fetcher: typeof fetch,
+): Promise<boolean> {
+  const file = await releaseRead(
+    repo,
+    token,
+    `/contents/${registration.buildWorkflowPath}?ref=${request.sourceSha}`,
+    fetcher,
+  );
+  if (
+    file.type !== 'file' ||
+    file.path !== registration.buildWorkflowPath ||
+    file.sha !== registration.buildWorkflowBlobSha
+  )
+    return false;
+  const result = await releaseRead(
+    repo,
+    token,
+    `/actions/runs/${request.buildRunId}/jobs?per_page=100`,
+    fetcher,
+  );
+  if (
+    !Array.isArray(result.jobs) ||
+    result.jobs.length !== result.total_count ||
+    result.jobs.length > 100 ||
+    new Set(registration.buildRequiredSteps).size !== registration.buildRequiredSteps.length
+  )
+    return false;
+  const jobs = result.jobs.filter((job) => job.name === registration.buildJobName);
+  if (jobs.length !== 1) return false;
+  const job = jobs[0];
+  if (
+    job.run_id !== request.buildRunId ||
+    job.head_sha !== request.sourceSha ||
+    job.status !== 'completed' ||
+    job.conclusion !== 'success' ||
+    !Array.isArray(job.steps)
+  )
+    return false;
+  return registration.buildRequiredSteps.every((name) => {
+    const steps = job.steps?.filter((step) => step.name === name) ?? [];
+    return (
+      steps.length === 1 && steps[0].status === 'completed' && steps[0].conclusion === 'success'
+    );
+  });
+}
+
+async function verifyLiveReceipt(
+  receipt: ReleaseReceipt,
+  provider: CloudflareWorkerProvider,
+  request: z.infer<typeof requestSchema>,
+  registration: Registration,
+): Promise<boolean> {
+  const e = receipt.evidence;
+  if (
+    !e ||
+    receipt.sha !== request.sourceSha ||
+    e.artifactId !== request.artifactId ||
+    e.runId !== request.buildRunId ||
+    e.artifactDigest !== request.artifactDigest ||
+    e.routeId !== registration.target.routeId ||
+    e.proofPath !== registration.proofPath ||
+    !/^[a-f0-9]{64}$/.test(e.proofSha256)
+  )
+    return false;
+  return (
+    (await provider.verifyCurrentDeployment({
+      versionId: e.versionId,
+      deploymentId: receipt.deploymentId,
+      routeId: e.routeId,
+      sha: receipt.sha,
+    })) && (await provider.publicAssetHash(e.proofPath)) === e.proofSha256
+  );
+}
+
+/** The real Worker route. No production fetches occur without all platform configuration,
+ * independently verified releasing identity, authenticated build provenance and exact target.
+ * The fetch parameter is injectable only by in-process tests, never by HTTP input. */
+export async function handleTrustedPublisher(
+  request: Request,
+  config: PublisherConfig,
+  registry: PublisherRegistry,
+  fetcher: typeof fetch = fetch,
+): Promise<Response> {
+  if (config.TRUSTED_PUBLISHER_ENABLED !== 'true' || config.MCP_READ_ONLY === '1')
+    return json(503, { error: 'Trusted publisher is disabled' });
+  // Never fall back to an installation-wide legacy GitHub token.
+  if (
+    !config.GITHUB_APP_ID ||
+    !config.GITHUB_APP_INSTALLATION_ID ||
+    !config.GITHUB_APP_PRIVATE_KEY ||
+    !config.TRUSTED_PUBLISHER_CF_TOKEN ||
+    !config.TRUSTED_PUBLISHER_ARTIFACTS ||
+    !config.TRUSTED_PUBLISHER_REGISTRATIONS
+  )
+    return json(503, { error: 'Trusted publisher is not configured' });
+  const pathname = new URL(request.url).pathname;
+  if ((pathname !== '/release' && pathname !== '/release/status') || request.method !== 'POST')
+    return json(405, { error: 'POST required' });
+  const bearer = /^Bearer ([^\s]{1,16384})$/.exec(request.headers.get('authorization') ?? '');
+  if (!bearer) return json(401, { error: 'Release authentication required' });
+  let parsed: z.infer<typeof requestSchema>;
+  try {
+    parsed = requestSchema.parse(await request.json());
+  } catch {
+    return json(400, { error: 'Invalid release request' });
+  }
+  const registration = loadRegistration(config, parsed.gameId);
+  if (!registration) return json(403, { error: 'Release target not registered' });
+  const repo = `progamestore-online/${registration.gameId}`;
+  const invocation = await verifyReleaseInvocation(bearer[1], {
+    audience: registration.audience,
+    repository: repo,
+    repositoryId: String(registration.repoId),
+    jobWorkflowRef: registration.jobWorkflowRef,
+    jobWorkflowSha: registration.jobWorkflowSha,
+    releaseWorkflowPath: registration.releaseWorkflowPath,
+  });
+  if (!invocation || invocation.runId === parsed.buildRunId)
+    return json(403, { error: 'Release workflow identity rejected' });
+  try {
+    const target = await registry.getRelease(parsed.gameId);
+    if (
+      !target ||
+      target.gameId !== parsed.gameId ||
+      target.repoId !== registration.repoId ||
+      target.repo !== repo ||
+      !target.ownerId
+    )
+      return json(403, { error: 'Release registration does not match game' });
+    // A narrow App token independently authenticates the releasing run and predecessor.
+    const token = await githubToken(config, parsed.gameId, fetcher, Date.now(), 'read');
+    if (!token) return json(503, { error: 'Trusted GitHub App unavailable' });
+    const callingRun = await releaseRead(repo, token, `/actions/runs/${invocation.runId}`, fetcher);
+    if (
+      callingRun.id !== invocation.runId ||
+      callingRun.path !== registration.releaseWorkflowPath ||
+      callingRun.event !== 'workflow_run' ||
+      callingRun.status !== 'in_progress' ||
+      callingRun.head_sha !== invocation.sha ||
+      callingRun.head_branch !== 'main' ||
+      callingRun.repository?.id !== registration.repoId ||
+      callingRun.head_repository?.id !== registration.repoId
+    )
+      return json(403, { error: 'Release invocation rejected' });
+    // SHA from the signed releasing invocation and the predecessor's build source
+    // are independently verified; neither is substituted for the other.
+    await currentMain(repo, token, parsed.sourceSha, fetcher);
+    const provider = new CloudflareWorkerProvider(
+      config.TRUSTED_PUBLISHER_CF_TOKEN,
+      registration.target satisfies RegisteredTarget,
+      fetcher,
+    );
+    if (pathname === '/release/status') {
+      // Status never activates or writes. Only a currently verified receipt is success.
+      if (target.phase === 'DEPLOYED' && target.receipt)
+        return (await verifyLiveReceipt(target.receipt, provider, parsed, registration))
+          ? json(200, { status: 'COMPLETED', receipt: target.receipt })
+          : json(409, { status: 'RECOVERY_REQUIRED' });
+      return json(200, { status: target.phase, sha: target.artifactSha });
+    }
+    if (!(await verifyCompletedBuild(repo, token, parsed, registration, fetcher)))
+      return json(403, { error: 'Reviewed build/test steps rejected' });
+    const policy = {
+      repo,
+      repoId: registration.repoId,
+      workflowPath: registration.buildWorkflowPath,
+    };
+    const artifact = await fetchTrustedArtifact(
+      policy,
+      {
+        runId: parsed.buildRunId,
+        sha: parsed.sourceSha,
+        artifactName: registration.artifactName,
+        artifactId: parsed.artifactId,
+        expectedDigest: parsed.artifactDigest,
+        maxBytes: maxArchive,
+      },
+      token,
+      fetcher,
+    );
+    if (
+      !artifact.ok ||
+      artifact.artifactId !== parsed.artifactId ||
+      artifact.digest !== parsed.artifactDigest
+    )
+      return json(403, { error: 'Completed build artifact rejected' });
+    // Check the complete bounded ZIP and declared marker before acquiring any write fence.
+    const manifest = await parseArtifactManifest(
+      await extractArtifact(new Uint8Array(artifact.bytes).buffer, policy, maxExpanded),
+    );
+    const marker = manifest.assets.find((file) => file.path === 'pgs-build-id.txt');
+    const markerText = marker ? new TextDecoder().decode(marker.bytes) : '';
+    const proof = manifest.assets.find((file) => file.path === registration.proofPath);
+    if (
+      (markerText !== parsed.sourceSha && markerText !== `${parsed.sourceSha}\n`) ||
+      !proof ||
+      !manifest.modules.some((file) => file.path === registration.target.mainModule)
+    )
+      return json(403, { error: 'Artifact release marker or proof asset missing' });
+    const proofHash = proof.sha256;
+    const assets = manifest.assets.map((file) => ({
+      path: file.path,
+      size: file.bytes.length,
+      sha256: file.sha256,
+      contentType: file.contentType,
+    }));
+    // Replay is only successful if the exact recorded deployment is still live.
+    if (target.phase === 'DEPLOYED' && target.receipt?.sha === parsed.sourceSha)
+      return (await verifyLiveReceipt(target.receipt, provider, parsed, registration))
+        ? json(200, { status: 'COMPLETED', receipt: target.receipt })
+        : json(409, { status: 'RECOVERY_REQUIRED' });
+    const acquisition = await registry.beginRelease(
+      parsed.gameId,
+      target.ownerId,
+      parsed.sourceSha,
+    );
+    if (acquisition.status === 'COMPLETED')
+      return (await verifyLiveReceipt(acquisition.receipt, provider, parsed, registration))
+        ? json(200, { status: 'COMPLETED', receipt: acquisition.receipt })
+        : json(409, { status: 'RECOVERY_REQUIRED' });
+    if (acquisition.status === 'RECOVERY_REQUIRED') {
+      // A lost write response or failed initial readback can be reconciled only
+      // against the exact version recorded before activation. Never reactivate.
+      const pending = await registry.getRelease(parsed.gameId);
+      const e = pending?.pendingEvidence;
+      if (
+        pending?.phase !== 'RECOVERY_REQUIRED' ||
+        pending.artifactSha !== parsed.sourceSha ||
+        !pending.attemptId ||
+        !e ||
+        e.routeId !== registration.target.routeId ||
+        e.artifactId !== parsed.artifactId ||
+        e.runId !== parsed.buildRunId ||
+        e.artifactDigest !== artifact.digest ||
+        e.proofPath !== registration.proofPath ||
+        e.proofSha256 !== proofHash
+      )
+        return json(409, { status: 'RECOVERY_REQUIRED' });
+      const deploymentId = await provider.recoverCurrentDeployment(e.versionId, parsed.sourceSha);
+      if (!deploymentId || (await provider.publicAssetHash(e.proofPath)) !== e.proofSha256)
+        return json(409, { status: 'RECOVERY_REQUIRED' });
+      const receipt: ReleaseReceipt = {
+        sha: parsed.sourceSha,
+        deploymentId,
+        deployedAt: new Date().toISOString(),
+        source: 'automatic',
+        evidence: e,
+      };
+      await registry.reconcileRelease(parsed.gameId, parsed.sourceSha, pending.attemptId, receipt);
+      return json(200, { status: 'COMPLETED', receipt });
+    }
+    if (acquisition.status !== 'ACQUIRED') return json(409, { status: acquisition.status });
+    const attempt = acquisition.attemptId;
+    try {
+      const store = new VerifiedArtifactStore(
+        new R2ArtifactStoreBackend(config.TRUSTED_PUBLISHER_ARTIFACTS),
+      );
+      await store.save(attempt, artifact.bytes, assets);
+      const previousSha256 = await provider.publicAssetHash(registration.proofPath);
+      if (previousSha256 === proofHash) throw new Error('Release proof asset did not change');
+      const checkFence = async () => {
+        await currentMain(repo, token, parsed.sourceSha, fetcher);
+        await registry.assertReleaseAttempt(parsed.gameId, parsed.sourceSha, attempt);
+      };
+      await checkFence();
+      const evidence = await provider.publishVerified(
+        store,
+        attempt,
+        artifact.digest,
+        parsed.sourceSha,
+        { path: registration.proofPath, previousSha256 },
+        async (versionId) => {
+          await checkFence();
+          await registry.recordReleaseVersion(parsed.gameId, parsed.sourceSha, attempt, {
+            versionId,
+            routeId: registration.target.routeId,
+            artifactId: parsed.artifactId,
+            runId: parsed.buildRunId,
+            artifactDigest: artifact.digest,
+            proofPath: registration.proofPath,
+            proofSha256: proofHash,
+          });
+        },
+      );
+      const receipt: ReleaseReceipt = {
+        sha: parsed.sourceSha,
+        deploymentId: evidence.deploymentId,
+        deployedAt: new Date().toISOString(),
+        source: 'automatic',
+        evidence: {
+          versionId: evidence.versionId,
+          routeId: evidence.routeId,
+          artifactId: parsed.artifactId,
+          runId: parsed.buildRunId,
+          artifactDigest: artifact.digest,
+          proofPath: registration.proofPath,
+          proofSha256: proofHash,
+        },
+      };
+      // The DO commits state and complete evidence in the same fenced SQL update.
+      await registry.finishRelease(parsed.gameId, parsed.sourceSha, attempt, receipt);
+      return json(200, { status: 'COMPLETED', receipt });
+    } catch {
+      // An external effect may already have occurred. Do not re-acquire or activate
+      // again; provider reconciliation by a trusted operator is required.
+      try {
+        await registry.failRelease(parsed.gameId, parsed.sourceSha, attempt);
+      } catch {
+        /* stale fence */
+      }
+      return json(409, { status: 'RECOVERY_REQUIRED' });
+    }
+  } catch {
+    return json(403, { error: 'Trusted release verification failed' });
+  }
+}

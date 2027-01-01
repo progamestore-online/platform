@@ -16,7 +16,13 @@ export async function uploadCloudflareAssets(
   )
     throw new Error('Invalid asset upload');
   const manifest: Record<string, { hash: string; size: number }> = {};
-  const byHash = new Map<string, { encoded: string; contentType: string; sha256: string }>();
+  const byHash = new Map<string, { bytes: Uint8Array; contentType: string; sha256: string }>();
+  const encode = (bytes: Uint8Array) => {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 8192)
+      binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    return btoa(binary);
+  };
   let total = 0;
   for (const asset of assets) {
     if (
@@ -36,9 +42,7 @@ export async function uploadCloudflareAssets(
     );
     const full = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
     if (full !== asset.sha256) throw new Error('Asset digest mismatch');
-    let binary = '';
-    for (const b of asset.bytes) binary += String.fromCharCode(b);
-    const encoded = btoa(binary);
+    const encoded = encode(asset.bytes);
     const filename = asset.path.split('/').pop() ?? '';
     const dot = filename.lastIndexOf('.');
     const extension = dot > 0 ? filename.slice(dot + 1) : '';
@@ -54,7 +58,7 @@ export async function uploadCloudflareAssets(
     const previous = byHash.get(hash);
     if (previous && (previous.sha256 !== full || previous.contentType !== asset.contentType))
       throw new Error('Ambiguous asset hash');
-    byHash.set(hash, { encoded, contentType: asset.contentType, sha256: full });
+    byHash.set(hash, { bytes: asset.bytes, contentType: asset.contentType, sha256: full });
     manifest[`/${asset.path}`] = { hash, size: asset.bytes.length };
   }
   const base = `https://api.cloudflare.com/client/v4/accounts/${target.accountId}/workers`;
@@ -93,7 +97,7 @@ export async function uploadCloudflareAssets(
     const form = new FormData();
     for (const hash of buckets[i] as string[]) {
       const file = byHash.get(hash)!;
-      form.append(hash, new Blob([file.encoded], { type: file.contentType }), hash);
+      form.append(hash, new Blob([encode(file.bytes)], { type: file.contentType }), hash);
     }
     const response = await fetcher(`${base}/assets/upload?base64=true`, {
       method: 'POST',

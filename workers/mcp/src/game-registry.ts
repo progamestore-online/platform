@@ -11,7 +11,7 @@ import {
 } from './github.js';
 import { type GitHubCredentialEnv, githubToken } from './github-app.js';
 import type { Template } from './scaffold.js';
-import type { ReleaseReceipt, ReleaseState } from './trusted-release.js';
+import type { ReleaseEvidence, ReleaseReceipt, ReleaseState } from './trusted-release.js';
 
 export interface GameRecord extends Record<string, string | null> {
   id: string;
@@ -77,6 +77,10 @@ export class GameRegistry extends DurableObject {
       ctx.storage.sql.exec('ALTER TABLE trusted_releases ADD COLUMN attempt_id TEXT');
     if (!releaseColumns.some((column) => column.name === 'lease_expires_at'))
       ctx.storage.sql.exec('ALTER TABLE trusted_releases ADD COLUMN lease_expires_at INTEGER');
+    if (!releaseColumns.some((column) => column.name === 'pending_evidence'))
+      ctx.storage.sql.exec('ALTER TABLE trusted_releases ADD COLUMN pending_evidence TEXT');
+    if (!releaseColumns.some((column) => column.name === 'evidence'))
+      ctx.storage.sql.exec('ALTER TABLE trusted_releases ADD COLUMN evidence TEXT');
     ctx.storage.sql.exec(
       `CREATE TABLE IF NOT EXISTS mcp_audit (user_id TEXT NOT NULL, action TEXT NOT NULL, outcome TEXT NOT NULL, created_at TEXT NOT NULL)`,
     );
@@ -317,11 +321,14 @@ export class GameRegistry extends DurableObject {
         artifactSha: string | null;
         deploymentId: string | null;
         deployedAt: string | null;
+        evidence: string | null;
+        attemptId: string | null;
+        pendingEvidence: string | null;
         error: string | null;
       }>(
         `SELECT c.game_id AS gameId, c.owner_id AS ownerId, g.repo, c.template, c.repo_id AS repoId,
       COALESCE(r.phase, 'CREATED') AS phase, r.artifact_sha AS artifactSha,
-      r.deployment_id AS deploymentId, r.deployed_at AS deployedAt, r.error
+      r.deployment_id AS deploymentId, r.deployed_at AS deployedAt, r.evidence, r.attempt_id AS attemptId, r.pending_evidence AS pendingEvidence, r.error
       FROM creations c JOIN games g ON g.id = c.game_id AND g.owner_id = c.owner_id
       LEFT JOIN trusted_releases r ON r.game_id = c.game_id
       WHERE c.game_id = ? AND c.owner_step IN ('done', 'already') AND c.repo_id IS NOT NULL`,
@@ -336,9 +343,14 @@ export class GameRegistry extends DurableObject {
             deploymentId: row.deploymentId,
             deployedAt: row.deployedAt,
             source: 'automatic',
+            ...(row.evidence ? { evidence: JSON.parse(row.evidence) } : {}),
           }
         : null;
-    return { ...row, receipt };
+    return {
+      ...row,
+      receipt,
+      pendingEvidence: row.pendingEvidence ? JSON.parse(row.pendingEvidence) : null,
+    };
   }
 
   async beginRelease(
@@ -358,9 +370,10 @@ export class GameRegistry extends DurableObject {
           leaseExpiresAt: number | null;
           deploymentId: string | null;
           deployedAt: string | null;
+          evidence: string | null;
           now: number;
         }>(
-          `SELECT phase, artifact_sha AS sha, attempt_id AS attemptId, lease_expires_at AS leaseExpiresAt, deployment_id AS deploymentId, deployed_at AS deployedAt, unixepoch('now') AS now FROM trusted_releases WHERE game_id = ?`,
+          `SELECT phase, artifact_sha AS sha, attempt_id AS attemptId, lease_expires_at AS leaseExpiresAt, deployment_id AS deploymentId, deployed_at AS deployedAt, evidence, unixepoch('now') AS now FROM trusted_releases WHERE game_id = ?`,
           gameId,
         )
         .toArray()[0];
@@ -391,6 +404,7 @@ export class GameRegistry extends DurableObject {
             deploymentId: current.deploymentId,
             deployedAt: current.deployedAt,
             source: 'automatic',
+            ...(current.evidence ? { evidence: JSON.parse(current.evidence) } : {}),
           },
         };
       if (current?.phase === 'DEPLOYING' && current.sha !== sha)
@@ -413,7 +427,7 @@ export class GameRegistry extends DurableObject {
          VALUES (?, 'DEPLOYING', ?, ?, unixepoch('now') + 300)
          ON CONFLICT(game_id) DO UPDATE SET phase = 'DEPLOYING', artifact_sha = excluded.artifact_sha,
          attempt_id = excluded.attempt_id, lease_expires_at = excluded.lease_expires_at,
-         deployment_id = NULL, deployed_at = NULL, error = NULL RETURNING lease_expires_at AS leaseExpiresAt`,
+         deployment_id = NULL, deployed_at = NULL, evidence = NULL, pending_evidence = NULL, error = NULL RETURNING lease_expires_at AS leaseExpiresAt`,
           gameId,
           sha,
           attemptId,
@@ -426,6 +440,70 @@ export class GameRegistry extends DurableObject {
         leaseExpiresAt: row.leaseExpiresAt,
       };
     });
+  }
+
+  /** Read the fence immediately before changing traffic; stale attempts cannot activate. */
+  async assertReleaseAttempt(gameId: string, sha: string, attemptId: string): Promise<void> {
+    const rows = this.ctx.storage.sql
+      .exec(
+        "SELECT game_id FROM trusted_releases WHERE game_id = ? AND artifact_sha = ? AND attempt_id = ? AND phase = 'DEPLOYING' AND lease_expires_at > unixepoch('now')",
+        gameId,
+        sha,
+        attemptId,
+      )
+      .toArray();
+    if (rows.length !== 1) throw new Error('STALE_ATTEMPT: Release state changed');
+  }
+
+  /** Persist the authentic uploaded version immediately before activation, once per fence. */
+  async recordReleaseVersion(
+    gameId: string,
+    sha: string,
+    attemptId: string,
+    evidence: ReleaseEvidence,
+  ): Promise<void> {
+    const rows = this.ctx.storage.sql
+      .exec(
+        "UPDATE trusted_releases SET pending_evidence = ? WHERE game_id = ? AND artifact_sha = ? AND attempt_id = ? AND phase = 'DEPLOYING' AND lease_expires_at > unixepoch('now') AND pending_evidence IS NULL RETURNING game_id",
+        JSON.stringify(evidence),
+        gameId,
+        sha,
+        attemptId,
+      )
+      .toArray();
+    if (rows.length !== 1) throw new Error('STALE_ATTEMPT: Release state changed');
+  }
+
+  /** Commit a readback-only reconciliation against the original version checkpoint. */
+  async reconcileRelease(
+    gameId: string,
+    sha: string,
+    attemptId: string,
+    receipt: ReleaseReceipt,
+  ): Promise<void> {
+    if (
+      !receipt.evidence ||
+      receipt.sha !== sha ||
+      receipt.source !== 'automatic' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        receipt.deploymentId,
+      ) ||
+      receipt.evidence.versionId === receipt.deploymentId ||
+      !Number.isFinite(Date.parse(receipt.deployedAt))
+    )
+      throw new Error('Invalid recovery receipt');
+    const rows = this.ctx.storage.sql
+      .exec(
+        "UPDATE trusted_releases SET phase = 'DEPLOYED', deployment_id = ?, deployed_at = ?, evidence = pending_evidence, pending_evidence = NULL, error = NULL, lease_expires_at = NULL, attempt_id = NULL WHERE game_id = ? AND artifact_sha = ? AND attempt_id = ? AND phase = 'RECOVERY_REQUIRED' AND pending_evidence = ? RETURNING game_id",
+        receipt.deploymentId,
+        receipt.deployedAt,
+        gameId,
+        sha,
+        attemptId,
+        JSON.stringify(receipt.evidence),
+      )
+      .toArray();
+    if (rows.length !== 1) throw new Error('STALE_ATTEMPT: Release state changed');
   }
 
   async finishRelease(
@@ -443,13 +521,16 @@ export class GameRegistry extends DurableObject {
       throw new Error('Invalid release receipt');
     const rows = this.ctx.storage.sql
       .exec(
-        `UPDATE trusted_releases SET phase = 'DEPLOYED', deployment_id = ?, deployed_at = ?, error = NULL, lease_expires_at = NULL, attempt_id = NULL
-      WHERE game_id = ? AND phase = 'DEPLOYING' AND artifact_sha = ? AND attempt_id = ? AND lease_expires_at > unixepoch('now') RETURNING game_id`,
+        `UPDATE trusted_releases SET phase = 'DEPLOYED', deployment_id = ?, deployed_at = ?, evidence = ?, pending_evidence = NULL, error = NULL, lease_expires_at = NULL, attempt_id = NULL
+      WHERE game_id = ? AND phase = 'DEPLOYING' AND artifact_sha = ? AND attempt_id = ? AND lease_expires_at > unixepoch('now') AND (pending_evidence IS NULL AND ? IS NULL OR pending_evidence = ?) RETURNING game_id`,
         receipt.deploymentId,
         receipt.deployedAt,
+        receipt.evidence ? JSON.stringify(receipt.evidence) : null,
         gameId,
         sha,
         attemptId,
+        receipt.evidence ? JSON.stringify(receipt.evidence) : null,
+        receipt.evidence ? JSON.stringify(receipt.evidence) : null,
       )
       .toArray();
     if (!rows.length) throw new Error('STALE_ATTEMPT: Release state changed');
