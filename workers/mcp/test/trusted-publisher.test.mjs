@@ -146,6 +146,8 @@ async function request(overrides = {}, claims = {}, endpoint = '/release') {
   });
 }
 
+const { recoveryMaintenancePaused } = await import('../src/recovery-maintenance.ts');
+
 function scenario(bad = '', previous = null, recoveryFloor) {
   const sourceSha = previous ? 'e'.repeat(40) : body.sourceSha;
   const marker = `${sourceSha}\n`;
@@ -219,6 +221,8 @@ function scenario(bad = '', previous = null, recoveryFloor) {
   };
   let activations = 0,
     uploads = 0,
+    assetSessions = 0,
+    assetBuckets = 0,
     fenceCount = 0,
     calls = 0,
     deploymentReads = 0,
@@ -230,6 +234,8 @@ function scenario(bad = '', previous = null, recoveryFloor) {
     },
     async beginRelease(_game, _owner, incoming, expected, expectedFloor) {
       assert.equal(expectedFloor, recoveryFloor);
+      if (recoveryMaintenancePaused(config, registration.gameId))
+        return { status: 'CONFLICT', existingPhase: 'RECOVERY_MAINTENANCE' };
       if (state.phase === 'RECOVERY_REQUIRED') return { status: 'RECOVERY_REQUIRED' };
       if (state.phase === 'DEPLOYING') return { status: 'IN_FLIGHT' };
       if (state.phase === 'DEPLOYED' && state.receipt.sha === incoming)
@@ -245,6 +251,7 @@ function scenario(bad = '', previous = null, recoveryFloor) {
       assert.equal(sha, sourceSha);
       assert.equal(attempt, 'attempt-1');
       fenceCount++;
+      if (recoveryMaintenancePaused(config, registration.gameId)) throw Error('maintenance');
       if (bad === 'stale-fence' && fenceCount > 1) throw Error('stale');
     },
     async recordReleaseVersion(_g, sha, attempt, evidence) {
@@ -253,6 +260,8 @@ function scenario(bad = '', previous = null, recoveryFloor) {
       assert.equal(state.phase, 'DEPLOYING');
       assert.equal(state.pendingEvidence, undefined);
       state.pendingEvidence = evidence;
+      if (bad === 'maintenance-after-checkpoint')
+        config.TRUSTED_PUBLISHER_RECOVERY_GAME_ID = registration.gameId;
     },
     async reconcileRelease(_g, sha, attempt, receipt) {
       assert.equal(state.phase, 'RECOVERY_REQUIRED');
@@ -482,6 +491,7 @@ function scenario(bad = '', previous = null, recoveryFloor) {
           result: { id: routeId, pattern: t.routePattern, script: t.workerName },
         });
       if (path.endsWith('/assets-upload-session')) {
+        assetSessions++;
         assert.equal(method, 'POST');
         assert.deepEqual(Object.keys(JSON.parse(init.body).manifest).sort(), [
           '/index.html',
@@ -489,7 +499,9 @@ function scenario(bad = '', previous = null, recoveryFloor) {
         ]);
         if (bad === 'asset-session-http')
           return new Response('DO NOT LOG RAW BODY', { status: 403 });
-        if (bad === 'asset-bucket-http')
+        if (bad === 'maintenance-after-asset-session')
+          config.TRUSTED_PUBLISHER_RECOVERY_GAME_ID = registration.gameId;
+        if (bad === 'asset-bucket-http' || bad === 'maintenance-after-asset-session')
           return Response.json({
             success: true,
             result: {
@@ -499,10 +511,14 @@ function scenario(bad = '', previous = null, recoveryFloor) {
           });
         return Response.json({ success: true, result: { jwt: 'completion', buckets: [] } });
       }
-      if (path.endsWith('/assets/upload') && method === 'POST')
+      if (path.endsWith('/assets/upload') && method === 'POST') {
+        assetBuckets++;
         return new Response('DO NOT LOG RAW BODY', { status: 429 });
+      }
       if (path.endsWith('/versions') && method === 'POST') {
         uploads++;
+        if (bad === 'maintenance-after-version')
+          config.TRUSTED_PUBLISHER_RECOVERY_GAME_ID = registration.gameId;
         const meta = JSON.parse(await init.body.get('metadata').text());
         assert.deepEqual(
           meta.bindings,
@@ -642,6 +658,9 @@ function scenario(bad = '', previous = null, recoveryFloor) {
     },
     get uploads() {
       return uploads;
+    },
+    get assetWrites() {
+      return { sessions: assetSessions, buckets: assetBuckets };
     },
     get storedObjects() {
       return objects.size;
@@ -816,7 +835,7 @@ test('fenced provider stages report only fixed substage and sanitized HTTP statu
     ['asset-session-http', 'ASSET_SESSION', 403, 0, 0],
     ['asset-bucket-http', 'ASSET_BUCKET', 429, 0, 0],
     ['version-http', 'VERSION_UPLOAD', 400, 1, 0],
-    ['stale-fence', 'VERSION_CHECKPOINT', undefined, 1, 0],
+    ['stale-fence', 'ASSET_SESSION', undefined, 0, 0],
     ['activation-http', 'ACTIVATION', 403, 1, 1],
     ['wrong-marker', 'DEPLOYMENT_READBACK', undefined, 1, 1],
     ['wrong-asset', 'PUBLIC_ASSET_READBACK', undefined, 1, 1],
@@ -1172,5 +1191,82 @@ test('restored predecessor can release the reviewed main or verified later desce
     );
     assert.equal(next.uploads, expected ? 1 : 0);
     assert.equal(next.activations, expected ? 1 : 0);
+  }
+});
+
+test('explicit game recovery maintenance denies the matching game but unrelated registered game publishes', async () => {
+  const other = distinctRegistration(1);
+  for (const scope of [registration.gameId, '', 'INVALID!']) {
+    const s = scenario();
+    s.config.TRUSTED_PUBLISHER_RECOVERY_GAME_ID = scope;
+    s.config.TRUSTED_PUBLISHER_RECOVERY = JSON.stringify({
+      gameId: registration.gameId,
+      stale: true,
+    });
+    for (const path of ['/release/status', '/release']) {
+      const response = await handleTrustedPublisher(
+        await request({}, {}, path),
+        s.config,
+        s.registry,
+        s.fetcher,
+      );
+      assert.equal(response.status, 503, scope);
+      assert.deepEqual(await response.json(), {
+        error: 'Trusted publisher is disabled',
+        reason: 'GAME_RECOVERY_MAINTENANCE',
+      });
+    }
+    assert.equal(s.calls, 0);
+    assert.equal(s.storedObjects, 0);
+    assert.equal(s.activations, 0);
+  }
+  const unrelated = scenario();
+  unrelated.config.TRUSTED_PUBLISHER_REGISTRATIONS_2 = JSON.stringify([other]);
+  unrelated.config.TRUSTED_PUBLISHER_RECOVERY_GAME_ID = other.gameId;
+  unrelated.config.TRUSTED_PUBLISHER_RECOVERY = JSON.stringify({
+    gameId: other.gameId,
+    stale: true,
+  });
+  const response = await handleTrustedPublisher(
+    await request(),
+    unrelated.config,
+    unrelated.registry,
+    unrelated.fetcher,
+  );
+  assert.equal(response.status, 200, JSON.stringify(await response.clone().json()));
+  assert.equal(unrelated.uploads, 1);
+  assert.equal(unrelated.activations, 1);
+  const emergency = scenario();
+  emergency.config.TRUSTED_PUBLISHER_ENABLED = 'false';
+  emergency.config.TRUSTED_PUBLISHER_RECOVERY_GAME_ID = other.gameId;
+  assert.equal(
+    (
+      await handleTrustedPublisher(
+        await request(),
+        emergency.config,
+        emergency.registry,
+        emergency.fetcher,
+      )
+    ).status,
+    503,
+  );
+  assert.equal(emergency.calls, 0);
+});
+
+test('maintenance racing asset session, version upload or checkpoint never crosses into next provider write', async () => {
+  for (const [bad, sessions, uploads, pending] of [
+    ['maintenance-after-asset-session', 1, 0, false],
+    ['maintenance-after-version', 1, 1, false],
+    ['maintenance-after-checkpoint', 1, 1, true],
+  ]) {
+    const s = scenario(bad);
+    const response = await handleTrustedPublisher(await request(), s.config, s.registry, s.fetcher);
+    assert.equal(response.status, 409, bad + JSON.stringify(await response.clone().json()));
+    assert.equal(s.state.phase, 'RECOVERY_REQUIRED', bad);
+    assert.equal(s.assetWrites.sessions, sessions, bad);
+    assert.equal(s.assetWrites.buckets, 0, bad);
+    assert.equal(s.uploads, uploads, bad);
+    assert.equal(Boolean(s.state.pendingEvidence), pending, bad);
+    assert.equal(s.activations, 0, bad);
   }
 });

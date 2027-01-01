@@ -870,3 +870,130 @@ test('repeat abandonment fails atomically on forged history/receipt or failed au
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM trusted_release_history').get().n, 1);
   }
 });
+
+test('scoped recovery CAS and acquisition hold affect only one game, including unrelated completion', async () => {
+  const env = { TRUSTED_PUBLISHER_ENABLED: 'false' };
+  const { store, db, evidence, digest } = await recoveryRegistry(env);
+  env.TRUSTED_PUBLISHER_ENABLED = 'true';
+  env.TRUSTED_PUBLISHER_RECOVERY_GAME_ID = evidence.gameId;
+  const scoped = { ...evidence, maintenanceGameId: evidence.gameId };
+  await assert.rejects(
+    store.abandonUnpublishedRelease(evidence, digest(evidence)),
+    /Recovery not allowed/,
+  );
+  assert.equal(
+    (await store.beginRelease(evidence.gameId, 'owner', 'c'.repeat(40))).status,
+    'CONFLICT',
+  );
+
+  const other = await store.reserveCreation(input);
+  await store.updateCreation(other.creationId, {
+    state: 'complete',
+    reserveStep: 'done',
+    repoStep: 'done',
+    scaffoldStep: 'done',
+    ownerStep: 'done',
+    repoId: 456,
+    error: null,
+  });
+  db.prepare(
+    "INSERT INTO games(id,name,repo,owner_id,state) VALUES ('new-game','Other','progamestore-online/new-game','owner','ready')",
+  ).run();
+  const otherSha = 'd'.repeat(40);
+  const otherAttempt = await store.beginRelease('new-game', 'owner', otherSha);
+  assert.equal(otherAttempt.status, 'ACQUIRED');
+  await store.assertReleaseAttempt('new-game', otherSha, otherAttempt.attemptId);
+  const otherEvidence = {
+    versionId: '88888888-8888-4888-8888-888888888888',
+    routeId: '4'.repeat(32),
+    artifactId: 4,
+    runId: 5,
+    artifactDigest: `sha256:${'6'.repeat(64)}`,
+    proofPath: 'index.html',
+    proofSha256: '7'.repeat(64),
+  };
+  await store.recordReleaseVersion('new-game', otherSha, otherAttempt.attemptId, otherEvidence);
+  await store.finishRelease('new-game', otherSha, otherAttempt.attemptId, {
+    sha: otherSha,
+    deploymentId: '99999999-9999-4999-8999-999999999999',
+    deployedAt: new Date().toISOString(),
+    source: 'automatic',
+    evidence: otherEvidence,
+  });
+  await store.abandonUnpublishedRelease(scoped, digest(scoped));
+  assert.equal((await store.getRelease(evidence.gameId)).phase, 'CREATED');
+  assert.equal((await store.getRelease('new-game')).phase, 'DEPLOYED');
+  assert.deepEqual(await store.beginRelease(evidence.gameId, 'owner', 'c'.repeat(40)), {
+    status: 'CONFLICT',
+    existingPhase: 'RECOVERY_MAINTENANCE',
+  });
+  delete env.TRUSTED_PUBLISHER_RECOVERY_GAME_ID;
+  assert.equal(
+    (await store.beginRelease(evidence.gameId, 'owner', evidence.failedSha)).status,
+    'CONFLICT',
+  );
+  assert.equal(
+    (await store.beginRelease(evidence.gameId, 'owner', 'c'.repeat(40))).status,
+    'ACQUIRED',
+  );
+});
+test('scoped maintenance is enforced at durable lease/intent boundaries when an admitted release races the hold', async () => {
+  const env = { TRUSTED_PUBLISHER_ENABLED: 'false' };
+  const { store, db, evidence, digest } = await recoveryRegistry(env);
+  await store.abandonUnpublishedRelease(evidence, digest(evidence));
+  const newSha = 'c'.repeat(40);
+  const acquired = await store.beginRelease(evidence.gameId, 'owner', newSha);
+  assert.equal(acquired.status, 'ACQUIRED');
+  env.TRUSTED_PUBLISHER_ENABLED = 'true';
+  env.TRUSTED_PUBLISHER_RECOVERY_GAME_ID = evidence.gameId;
+  const intent = {
+    versionId: '11111111-1111-4111-8111-111111111111',
+    routeId: '3'.repeat(32),
+    artifactId: 42,
+    runId: 7,
+    artifactDigest: evidence.artifactDigest,
+    proofPath: 'manifest.json',
+    proofSha256: evidence.baseline.proofSha256,
+  };
+  await assert.rejects(
+    store.assertReleaseAttempt(evidence.gameId, newSha, acquired.attemptId),
+    /maintenance/,
+  );
+  await assert.rejects(
+    store.recordReleaseVersion(evidence.gameId, newSha, acquired.attemptId, intent),
+    /maintenance/,
+  );
+  assert.equal((await store.getRelease(evidence.gameId)).phase, 'DEPLOYING');
+  assert.equal((await store.getRelease(evidence.gameId)).pendingEvidence, null);
+  await assert.rejects(
+    store.abandonUnpublishedRelease(
+      { ...evidence, maintenanceGameId: evidence.gameId },
+      digest({ ...evidence, maintenanceGameId: evidence.gameId }),
+    ),
+    /state changed/,
+  );
+  await store.failRelease(evidence.gameId, newSha, acquired.attemptId);
+  assert.equal((await store.getRelease(evidence.gameId)).phase, 'RECOVERY_REQUIRED');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM trusted_release_abandonments').get().n, 1);
+});
+test('scoped maintenance cannot abandon an uploaded checkpoint and invalid scope fails closed', async () => {
+  const env = { TRUSTED_PUBLISHER_ENABLED: 'false' };
+  const { store, evidence, digest } = await recoveryRegistry(env, true);
+  env.TRUSTED_PUBLISHER_ENABLED = 'true';
+  env.TRUSTED_PUBLISHER_RECOVERY_GAME_ID = evidence.gameId;
+  const scoped = { ...evidence, maintenanceGameId: evidence.gameId };
+  await assert.rejects(store.abandonUnpublishedRelease(scoped, digest(scoped)), /state changed/);
+  assert.notEqual((await store.getRelease(evidence.gameId)).pendingEvidence, null);
+  for (const invalid of ['', 'INVALID!']) {
+    env.TRUSTED_PUBLISHER_RECOVERY_GAME_ID = invalid;
+    assert.equal(
+      (await store.beginRelease(evidence.gameId, 'owner', 'c'.repeat(40))).status,
+      'CONFLICT',
+    );
+    await assert.rejects(
+      store.abandonUnpublishedRelease(scoped, digest(scoped)),
+      /Recovery not allowed/,
+    );
+  }
+  assert.equal((await store.getRelease(evidence.gameId)).phase, 'RECOVERY_REQUIRED');
+});

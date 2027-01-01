@@ -835,13 +835,13 @@ export class CloudflareWorkerProvider {
       stage = 'VERSION_METADATA';
       // Validate all version metadata before the first provider write.
       await this.createAssetMetadata(r, 'preflight-only');
-      if (beforeProviderWrite) await beforeProviderWrite();
       stage = 'ASSET_MANIFEST';
       const completion = await uploadCloudflareAssets(
         r,
         this.credential,
         parsed.assets,
         this.fetchFn,
+        beforeProviderWrite,
       );
       stage = 'VERSION_METADATA';
       const metadata = await this.createAssetMetadata(r, completion);
@@ -881,8 +881,8 @@ export class CloudflareWorkerProvider {
         return result.result.id;
       };
       stage = 'VERSION_UPLOAD';
-      if (beforeProviderWrite) await beforeProviderWrite();
       if (inheritance) await this.verifySecretInheritance(inheritance);
+      if (beforeProviderWrite) await beforeProviderWrite();
       const versionId = await post(
         `${base}/versions${inheritance ? '?bindings_inherit=strict' : ''}`,
         form,
@@ -898,6 +898,7 @@ export class CloudflareWorkerProvider {
       if (beforeActivate) await beforeActivate(versionId);
       if (inheritance) await this.verifySecretInheritance(inheritance, versionId);
       stage = 'ACTIVATION';
+      if (beforeProviderWrite) await beforeProviderWrite();
       const deploymentId = await post(
         `${base}/deployments`,
         JSON.stringify({

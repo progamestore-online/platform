@@ -24,6 +24,7 @@ import {
   loadLegacyAdoptionPolicy,
   validObservation,
 } from './legacy-adoption-policy.js';
+import { recoveryMaintenancePaused, recoveryPublicationIsolated } from './recovery-maintenance.js';
 import type { Template } from './scaffold.js';
 import { loadRegistration } from './trusted-publisher.js';
 import {
@@ -668,8 +669,12 @@ export class GameRegistry extends DurableObject {
   ): Promise<ReleaseAcquisitionResult> {
     const target = await this.getRelease(gameId);
     if (!target || target.ownerId !== ownerId) throw new Error('Release target not allowed');
+    if (recoveryMaintenancePaused(this.env, gameId))
+      return { status: 'CONFLICT', existingPhase: 'RECOVERY_MAINTENANCE' };
     return this.ctx.storage.transactionSync(() => {
       const sql = this.ctx.storage.sql;
+      if (recoveryMaintenancePaused(this.env, gameId))
+        return { status: 'CONFLICT', existingPhase: 'RECOVERY_MAINTENANCE' };
       // An explicitly abandoned unpublished source can never be blindly retried.
       if (
         sql
@@ -814,6 +819,8 @@ export class GameRegistry extends DurableObject {
 
   /** Read the fence immediately before changing traffic; stale attempts cannot activate. */
   async assertReleaseAttempt(gameId: string, sha: string, attemptId: string): Promise<void> {
+    if (recoveryMaintenancePaused(this.env, gameId))
+      throw new Error('STALE_ATTEMPT: Game recovery maintenance');
     const rows = this.ctx.storage.sql
       .exec(
         "SELECT game_id FROM trusted_releases WHERE game_id = ? AND artifact_sha = ? AND attempt_id = ? AND phase = 'DEPLOYING' AND lease_expires_at > unixepoch('now')",
@@ -832,6 +839,8 @@ export class GameRegistry extends DurableObject {
     attemptId: string,
     evidence: ReleaseEvidence,
   ): Promise<void> {
+    if (recoveryMaintenancePaused(this.env, gameId))
+      throw new Error('STALE_ATTEMPT: Game recovery maintenance');
     const rows = this.ctx.storage.sql
       .exec(
         "UPDATE trusted_releases SET pending_evidence = ? WHERE game_id = ? AND artifact_sha = ? AND attempt_id = ? AND phase = 'DEPLOYING' AND lease_expires_at > unixepoch('now') AND pending_evidence IS NULL RETURNING game_id",
@@ -851,6 +860,8 @@ export class GameRegistry extends DurableObject {
     attemptId: string,
     receipt: ReleaseReceipt,
   ): Promise<void> {
+    if (recoveryMaintenancePaused(this.env, gameId))
+      throw new Error('STALE_ATTEMPT: Game recovery maintenance');
     if (
       !receipt.evidence ||
       receipt.sha !== sha ||
@@ -926,12 +937,14 @@ export class GameRegistry extends DurableObject {
   ): Promise<void> {
     const flags = this.env as {
       TRUSTED_PUBLISHER_ENABLED?: string;
+      TRUSTED_PUBLISHER_RECOVERY_GAME_ID?: string;
       MCP_READ_ONLY?: string;
       TRUSTED_PUBLISHER_RECOVERY?: string;
     };
     const policy = recoveryPolicy(flags);
     if (
-      flags.TRUSTED_PUBLISHER_ENABLED !== 'false' ||
+      !recoveryPublicationIsolated(flags, evidence.gameId) ||
+      evidence.maintenanceGameId !== flags.TRUSTED_PUBLISHER_RECOVERY_GAME_ID ||
       flags.MCP_READ_ONLY === '1' ||
       !policy ||
       policy.gameId !== evidence.gameId ||
@@ -970,6 +983,11 @@ export class GameRegistry extends DurableObject {
         throw new Error('Recovery attestation expired');
     } else if (evidence.gate.source !== 'app') throw new Error('Recovery gate unverified');
     this.ctx.storage.transactionSync(() => {
+      if (
+        !recoveryPublicationIsolated(flags, evidence.gameId) ||
+        evidence.maintenanceGameId !== flags.TRUSTED_PUBLISHER_RECOVERY_GAME_ID
+      )
+        throw new Error('Recovery not allowed');
       const sql = this.ctx.storage.sql;
       const repeat = evidence.repeat;
       const prior = repeat

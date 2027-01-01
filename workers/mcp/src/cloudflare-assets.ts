@@ -7,6 +7,7 @@ export async function uploadCloudflareAssets(
   token: string,
   assets: ArtifactFile[],
   fetcher: typeof fetch,
+  beforeWrite?: () => Promise<void>,
 ): Promise<string> {
   let stage: ProviderPublishStage = 'ASSET_MANIFEST';
   try {
@@ -66,6 +67,7 @@ export async function uploadCloudflareAssets(
     }
     const base = `https://api.cloudflare.com/client/v4/accounts/${target.accountId}/workers`;
     stage = 'ASSET_SESSION';
+    if (beforeWrite) await beforeWrite();
     const session = await fetcher(`${base}/scripts/${target.workerName}/assets-upload-session`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -104,6 +106,7 @@ export async function uploadCloudflareAssets(
         const file = byHash.get(hash)!;
         form.append(hash, new Blob([encode(file.bytes)], { type: file.contentType }), hash);
       }
+      if (beforeWrite) await beforeWrite();
       const response = await fetcher(`${base}/assets/upload?base64=true`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${jwt}` },

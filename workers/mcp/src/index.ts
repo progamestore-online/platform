@@ -308,7 +308,7 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
       'abandon_unpublished_release',
       {
         description:
-          'Owner-only one-time abandonment of the exact reviewed unpublished game attempt, using fresh recovery status confirmation_digest and explicit confirm. Requires publisher disabled, verified unchanged prior provider, terminal failed run/gate and exact audit CAS. Does not delete staged artifact, deploy, or retry.',
+          'Owner-only one-time abandonment of the exact reviewed unpublished game attempt, using fresh recovery status confirmation_digest and explicit confirm. Requires global publisher disabled or exact game recovery maintenance, verified unchanged prior provider, terminal failed run/gate and exact audit CAS. Does not delete staged artifact, deploy, or retry.',
         inputSchema: {
           game_id: z.string().regex(/^[a-z][a-z0-9-]{0,46}[a-z0-9]$/),
           confirmation_digest: z.string().regex(/^sha256:[a-f0-9]{64}$/),

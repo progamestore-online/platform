@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { VerifiedArtifactStore } from './artifact-store.js';
 import { githubToken } from './github-app.js';
 import { R2ArtifactStoreBackend } from './r2-artifact-store.js';
+import { recoveryPublicationIsolated } from './recovery-maintenance.js';
 import { extractArtifact } from './trusted-artifact.js';
 import {
   loadRegistration,
@@ -92,6 +93,7 @@ export interface RecoveryEvidence {
   artifactId: number;
   artifactDigest: string;
   baseline: RecoveryPolicy['baseline'];
+  maintenanceGameId?: string;
   gate: { source: 'app' | 'operator-attested'; updatedAt: string; observedAt?: string };
   repeat?: z.infer<typeof repeatSchema> & { priorReceipt: ReleaseReceipt };
 }
@@ -410,7 +412,8 @@ export async function inspectTrustedRecovery(
     ...state,
     blockers: [blocker],
   });
-  if (config.TRUSTED_PUBLISHER_ENABLED !== 'false') return blocked('PUBLISHER_NOT_DISABLED');
+  if (!recoveryPublicationIsolated(config, gameId)) return blocked('PUBLISHER_NOT_DISABLED');
+  const maintenanceGameId = config.TRUSTED_PUBLISHER_RECOVERY_GAME_ID;
   if (
     target.phase !== 'RECOVERY_REQUIRED' ||
     target.artifactSha !== policy.failedSha ||
@@ -667,6 +670,11 @@ export async function inspectTrustedRecovery(
           JSON.stringify(priorReceipt))
     )
       return blocked('REPEAT_RECEIPT_UNVERIFIED');
+    if (
+      !recoveryPublicationIsolated(config, gameId) ||
+      config.TRUSTED_PUBLISHER_RECOVERY_GAME_ID !== maintenanceGameId
+    )
+      return blocked('PUBLISHER_NOT_DISABLED');
     const evidence: RecoveryEvidence = {
       gameId,
       ownerId: userId,
@@ -677,6 +685,7 @@ export async function inspectTrustedRecovery(
       artifactId: policy.artifactId,
       artifactDigest: policy.artifactDigest,
       baseline: policy.baseline,
+      ...(maintenanceGameId === gameId ? { maintenanceGameId: gameId } : {}),
       gate,
       ...(repeat && priorReceipt ? { repeat: { ...repeat, priorReceipt } } : {}),
     };
@@ -706,9 +715,9 @@ export async function confirmTrustedRecovery(
     config.MCP_READ_ONLY === '1' ||
     !confirm ||
     !digest.safeParse(confirmationDigest).success ||
-    config.TRUSTED_PUBLISHER_ENABLED !== 'false'
+    !recoveryPublicationIsolated(config, requestedGameId)
   )
-    throw new Error('Explicit recovery confirmation and disabled publisher required');
+    throw new Error('Explicit recovery confirmation and isolated publisher required');
   const status = await inspectTrustedRecovery(
     config,
     registry,

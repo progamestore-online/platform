@@ -748,3 +748,86 @@ test('repeat recovery fails closed on prior receipt drift, expired review, unrel
     assert.equal(s.r2Writes, 0);
   }
 });
+
+test('exact per-game hold permits owner recovery while unrelated publisher stays enabled', async () => {
+  const s = await scenario();
+  s.config.TRUSTED_PUBLISHER_ENABLED = 'true';
+  s.config.TRUSTED_PUBLISHER_RECOVERY_GAME_ID = gameId;
+  const read = await inspectTrustedRecovery(s.config, s.registry, owner, gameId, s.fetcher, now);
+  assert.equal(read.status, 'READY_FOR_CONFIRMATION');
+  assert.equal(read.evidence.maintenanceGameId, gameId);
+  assert.equal(s.r2Writes, 0);
+  // An old unscoped challenge may never authorize a scoped CAS or vice versa.
+  delete s.config.TRUSTED_PUBLISHER_RECOVERY_GAME_ID;
+  await assert.rejects(
+    confirmTrustedRecovery(
+      s.config,
+      s.registry,
+      owner,
+      gameId,
+      read.confirmationDigest,
+      true,
+      s.fetcher,
+      now,
+    ),
+    /isolated publisher/,
+  );
+  s.config.TRUSTED_PUBLISHER_RECOVERY_GAME_ID = 'canvas-club';
+  await assert.rejects(
+    confirmTrustedRecovery(
+      s.config,
+      s.registry,
+      owner,
+      gameId,
+      read.confirmationDigest,
+      true,
+      s.fetcher,
+      now,
+    ),
+  );
+  s.config.TRUSTED_PUBLISHER_RECOVERY_GAME_ID = gameId;
+  await confirmTrustedRecovery(
+    s.config,
+    s.registry,
+    owner,
+    gameId,
+    read.confirmationDigest,
+    true,
+    s.fetcher,
+    now,
+  );
+  assert.equal(s.abandonCalls, 1);
+  assert.equal(s.r2Writes, 0);
+});
+
+test('scoped hold retains terminal fence, pending checkpoint, exact owner evidence and freshness checks', async () => {
+  for (const [bad, blocker] of [
+    ['stale', 'GATE_UNVERIFIED'],
+    ['pending', 'NOT_UNPUBLISHED_FAILED_ATTEMPT'],
+    ['new-main', 'FAILED_RUN_UNVERIFIED'],
+    ['missing-staged', 'STAGED_ARTIFACT_UNVERIFIED'],
+  ]) {
+    const s = await scenario(bad);
+    s.config.TRUSTED_PUBLISHER_ENABLED = 'true';
+    s.config.TRUSTED_PUBLISHER_RECOVERY_GAME_ID = gameId;
+    const read = await inspectTrustedRecovery(s.config, s.registry, owner, gameId, s.fetcher, now);
+    assert.equal(read.status, 'BLOCKED', bad);
+    assert.deepEqual(read.blockers, [blocker]);
+    assert.equal(s.abandonCalls, 0);
+  }
+  const mismatch = await scenario();
+  mismatch.config.TRUSTED_PUBLISHER_ENABLED = 'true';
+  for (const scope of ['', 'INVALID!', 'canvas-club']) {
+    mismatch.config.TRUSTED_PUBLISHER_RECOVERY_GAME_ID = scope;
+    const read = await inspectTrustedRecovery(
+      mismatch.config,
+      mismatch.registry,
+      owner,
+      gameId,
+      mismatch.fetcher,
+      now,
+    );
+    assert.equal(read.status, 'BLOCKED');
+    assert.deepEqual(read.blockers, ['PUBLISHER_NOT_DISABLED']);
+  }
+});

@@ -5,6 +5,10 @@ import { type GitHubCredentialEnv, githubToken } from './github-app.js';
 import { ProviderPublishError } from './provider-publish-error.js';
 import { R2ArtifactStoreBackend } from './r2-artifact-store.js';
 import {
+  type RecoveryMaintenanceConfig,
+  recoveryMaintenancePaused,
+} from './recovery-maintenance.js';
+import {
   artifactBlobHostPattern,
   extractArtifact,
   fetchTrustedArtifact,
@@ -150,8 +154,10 @@ export type TrustedRegistrationConfig = Partial<
 const maxRegistrationBindingBytes = 5120;
 const maxRegistrations = 100;
 
-export interface PublisherConfig extends GitHubCredentialEnv, TrustedRegistrationConfig {
-  TRUSTED_PUBLISHER_ENABLED?: string;
+export interface PublisherConfig
+  extends GitHubCredentialEnv,
+    TrustedRegistrationConfig,
+    RecoveryMaintenanceConfig {
   MCP_READ_ONLY?: string;
   TRUSTED_PUBLISHER_CF_TOKEN?: string;
   TRUSTED_PUBLISHER_ARTIFACTS?: R2Bucket;
@@ -454,6 +460,13 @@ export async function handleTrustedPublisher(
   }
   const registration = loadRegistration(config, parsed.gameId);
   if (!registration) return json(403, { error: 'Release target not registered' });
+  // Pause only the explicitly maintained game; keep the existing fixed error
+  // compatible with the pinned reusable release workflow's diagnostic allowlist.
+  if (recoveryMaintenancePaused(config, parsed.gameId))
+    return json(503, {
+      error: 'Trusted publisher is disabled',
+      reason: 'GAME_RECOVERY_MAINTENANCE',
+    });
   const repo = `progamestore-online/${registration.gameId}`;
   const invocation = await verifyReleaseInvocation(bearer[1], {
     audience: registration.audience,
@@ -718,9 +731,11 @@ export async function handleTrustedPublisher(
       await store.save(attempt, artifact.bytes, assets);
       const checkFence = async () => {
         await currentMain(repo, token, parsed.sourceSha, fetcher);
-        await registry.assertReleaseAttempt(parsed.gameId, parsed.sourceSha, attempt);
         if (previous && !(await verifyPreviousReceipt(previous, provider, registration)))
           throw new Error('Previous live receipt drift');
+        // Keep the authoritative Durable Object lease/maintenance check last,
+        // immediately before the provider operation (not before longer reads).
+        await registry.assertReleaseAttempt(parsed.gameId, parsed.sourceSha, attempt);
       };
       stage = 'FENCE_CHECK';
       await checkFence();
@@ -743,7 +758,7 @@ export async function handleTrustedPublisher(
             proofSha256: proofHash,
           });
         },
-        previous ? checkFence : undefined,
+        checkFence,
       );
       const receipt: ReleaseReceipt = {
         sha: parsed.sourceSha,
