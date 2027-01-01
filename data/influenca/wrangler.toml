@@ -1,0 +1,8 @@
+name = "pgs-data-influenca"
+compatibility_date = "2026-12-30"
+
+[[d1_databases]]
+binding = "INFLUENCA_DB"
+database_name = "pgs-data-influenca"
+database_id = "54668cf5-19b4-408e-a0d2-1dd3d69783a8"
+migrations_dir = "./migrations"

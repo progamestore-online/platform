@@ -19,7 +19,7 @@ binding = "INFLUENCA_CREATIVE"
 service = "proinfluenca"
 entrypoint = "CreativeAssets"
 [durable_objects]
-bindings = [{ name = "MCP_OBJECT", class_name = "PgsMcpAgent" }, { name = "GAME_REGISTRY", class_name = "GameRegistry" }]
+bindings = [{ name = "MCP_OBJECT", class_name = "PgsMcpAgent" }, { name = "GAME_REGISTRY", class_name = "GameRegistry" }, { name = "COMMUNITY_FEED", class_name = "CommunityFeed" }]
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["PgsMcpAgent"]
@@ -36,3 +36,7 @@ simple = { limit = 120, period = 60 }
 name = "MCP_REGISTER_LIMIT"
 namespace_id = "27002"
 simple = { limit = 10, period = 60 }
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["CommunityFeed"]

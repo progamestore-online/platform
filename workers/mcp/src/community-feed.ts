@@ -1,0 +1,116 @@
+import { DurableObject } from 'cloudflare:workers';
+import type { CommunityPost, CommunityStorage, ShareInput } from './community.js';
+
+const pageSize = 24;
+
+type Entry = {
+  id: number;
+  game: string;
+  gameName: string;
+  sourceId: string;
+  topic: string;
+  text: string;
+  author: string | null;
+  path: string;
+  previewPath: string | null;
+  postedAt: string;
+  removed: number;
+};
+const columns =
+  'id, game, game_name AS gameName, source_id AS sourceId, topic, text, author, path, preview_path AS previewPath, posted_at AS postedAt, removed';
+
+function publicPost(entry: Entry): CommunityPost {
+  const origin = `https://${entry.game}.progamestore.online`;
+  return {
+    id: entry.id,
+    game: entry.game,
+    gameName: entry.gameName,
+    sourceId: entry.sourceId,
+    topic: entry.topic,
+    text: entry.text,
+    author: entry.author ?? undefined,
+    url: origin + entry.path,
+    previewUrl: entry.previewPath ? origin + entry.previewPath : undefined,
+    postedAt: entry.postedAt,
+  };
+}
+
+export class CommunityFeed extends DurableObject implements CommunityStorage {
+  constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
+    super(ctx, env);
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS community_posts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      game TEXT NOT NULL, game_name TEXT NOT NULL, source_id TEXT NOT NULL,
+      topic TEXT NOT NULL, text TEXT NOT NULL, author TEXT, path TEXT NOT NULL,
+      preview_path TEXT, posted_at TEXT NOT NULL, removed INTEGER NOT NULL DEFAULT 0,
+      UNIQUE (game, source_id)
+    );
+    CREATE INDEX IF NOT EXISTS community_game ON community_posts (removed, game, id);
+    CREATE INDEX IF NOT EXISTS community_topic ON community_posts (removed, topic, id);`);
+  }
+
+  async list({ game, topic, before }: { game?: string; topic?: string; before?: number }) {
+    const filters = ['removed = 0'];
+    const args: (string | number)[] = [];
+    if (game) {
+      filters.push('game = ?');
+      args.push(game);
+    }
+    if (topic) {
+      filters.push('topic = ?');
+      args.push(topic);
+    }
+    if (before !== undefined) {
+      filters.push('id < ?');
+      args.push(before);
+    }
+    const rows = this.ctx.storage.sql
+      .exec<Entry>(
+        `SELECT ${columns} FROM community_posts WHERE ${filters.join(' AND ')} ORDER BY id DESC LIMIT ?`,
+        ...args,
+        pageSize + 1,
+      )
+      .toArray();
+    const page = rows.slice(0, pageSize);
+    return {
+      posts: page.map(publicPost),
+      next: rows.length > pageSize ? (page.at(-1)?.id ?? null) : null,
+    };
+  }
+
+  async add(game: string, gameName: string, post: ShareInput) {
+    const sql = this.ctx.storage.sql;
+    sql.exec(
+      `INSERT INTO community_posts (game, game_name, source_id, topic, text, author, path, preview_path, posted_at)
+       VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT (game, source_id) DO NOTHING`,
+      game,
+      gameName,
+      post.sourceId,
+      post.topic,
+      post.text,
+      post.author ?? null,
+      post.path,
+      post.previewPath ?? null,
+      new Date().toISOString(),
+    );
+    const row = sql
+      .exec<Entry>(
+        `SELECT ${columns} FROM community_posts WHERE game = ? AND source_id = ?`,
+        game,
+        post.sourceId,
+      )
+      .one();
+    return row.removed ? null : publicPost(row);
+  }
+
+  async remove(game: string, id: string) {
+    // A deletion can arrive before a delayed retry of the original post.
+    this.ctx.storage.sql.exec(
+      `INSERT INTO community_posts (game, game_name, source_id, topic, text, path, posted_at, removed)
+       VALUES (?, '', ?, '', '', '', '', 1)
+       ON CONFLICT (game, source_id) DO UPDATE SET removed = 1, text = '', author = NULL, path = '', preview_path = NULL`,
+      game,
+      id,
+    );
+  }
+}

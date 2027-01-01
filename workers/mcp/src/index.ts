@@ -5,6 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { McpAgent } from 'agents/mcp';
 import { z } from 'zod';
 import authHandler, { refuseRevokedGrant } from './auth-handler.js';
+import { communityPath, handleCommunity } from './community.js';
 import { creationStatus } from './creation.js';
 import { githubToken } from './github-app.js';
 import { withBoundedBody, withOriginPolicy, withRateLimits } from './guards.js';
@@ -23,6 +24,7 @@ import { deployStatus, publishGame } from './tools/release.js';
 import { toolResult as result } from './tools/result.js';
 import { publishVenueAsset, venueAssetGuide } from './tools/venue-assets.js';
 
+export { CommunityFeed } from './community-feed.js';
 export { GameRegistry } from './game-registry.js';
 
 export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
@@ -399,14 +401,34 @@ const provider = new OAuthProvider({
   accessTokenTTL: MCP_ACCESS_TOKEN_TTL_SECONDS,
   allowPlainPKCE: false,
 });
-export default {
-  fetch: withOriginPolicy<Env>(
-    withRateLimits<Env>(
-      withBoundedBody<Env>((request, env, ctx) =>
-        new URL(request.url).pathname === '/v1/published-games'
-          ? publicInventory(request, env.GAME_REGISTRY.get(env.GAME_REGISTRY.idFromName('games')))
-          : provider.fetch(request, env, ctx),
-      ),
+const communityFetch = withRateLimits<Env>(
+  withBoundedBody<Env>((request, env) => {
+    const registry = env.GAME_REGISTRY.getByName('games');
+    return handleCommunity(request, {
+      writers: env.COMMUNITY_WRITERS,
+      disabled: env.MCP_READ_ONLY === '1',
+      game: async (id) => (await listGames(registry)).find((game) => game.id === id) ?? null,
+      storage: env.COMMUNITY_FEED.getByName('posts'),
+    });
+  }),
+);
+
+const mcpFetch = withOriginPolicy<Env>(
+  withRateLimits<Env>(
+    withBoundedBody<Env>((request, env, ctx) =>
+      new URL(request.url).pathname === '/v1/published-games'
+        ? publicInventory(request, env.GAME_REGISTRY.get(env.GAME_REGISTRY.idFromName('games')))
+        : provider.fetch(request, env, ctx),
     ),
   ),
+);
+
+export default {
+  fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    return (new URL(request.url).pathname === communityPath ? communityFetch : mcpFetch)(
+      request,
+      env,
+      ctx,
+    );
+  },
 };

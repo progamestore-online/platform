@@ -13,6 +13,13 @@
  *   <GameShell topbar={<GameTopbar score={42} />}>{your game}</GameShell>
  */
 
+export {
+  type CommunityFilter,
+  type CommunityPage,
+  type CommunityPost,
+  listCommunityPosts,
+  subscribeToCommunity,
+} from './community.js';
 export { GameAuth } from './GameAuth.js';
 export {
   GameButton,

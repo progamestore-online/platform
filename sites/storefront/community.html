@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Community · ProGameStore</title>
+  <meta name="description" content="See what players are creating across ProGameStore.">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/community.css">
+  <script src="/theme.js" defer></script>
+  <script type="module" src="/community.js"></script>
+</head>
+<body>
+<header><div class="container"><a class="family-brand" href="/" aria-label="ProGameStore home"><img src="/favicon.svg" width="36" height="36" alt=""><span>Pro<span>Game</span>Store</span></a>
+<nav aria-label="Main navigation"><a href="/">Games</a><a href="/community.html" aria-current="page">Community</a><a href="/docs.html">Docs</a></nav></div></header>
+<main class="container community">
+  <h1>Community</h1>
+  <p>See what players are making and sharing across ProGameStore.</p>
+  <form id="feed-filter">
+    <label>Game<input name="game" placeholder="e.g. influenca"></label>
+    <label>Topic<input name="topic" placeholder="e.g. drawing"></label>
+    <button>Filter</button>
+  </form>
+  <p id="feed-status" role="status"></p>
+  <section id="feed" aria-label="Shared posts"></section>
+  <button id="feed-more" type="button" hidden>Load earlier posts</button>
+</main>
+<footer></footer>
+</body>
+</html>
