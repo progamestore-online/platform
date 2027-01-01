@@ -18,17 +18,21 @@ async function fixture() {
       ['assets/picture.svg', encoder.encode('<svg/>')],
       ['assets/art.webp', new Uint8Array([82, 73, 70, 70])],
       ['assets/font.woff2', new Uint8Array([1, 2, 3])],
+      ['assets/heroes/Knight.glb', new Uint8Array([103, 108, 84, 70, 2, 0, 0, 0])],
     ]),
   );
 }
 test('artifact manifest distinguishes bounded modules and static assets', async () => {
   const result = await fixture();
   assert.equal(result.modules.length, 1);
-  assert.equal(result.assets.length, 4);
+  assert.equal(result.assets.length, 5);
+  assert.equal(result.assets[4].contentType, 'model/gltf-binary');
+  assert.deepEqual(result.assets[4].bytes, new Uint8Array([103, 108, 84, 70, 2, 0, 0, 0]));
   assert.match(result.assets[1].sha256, /^[a-f0-9]{64}$/);
   for (const path of [
     'assets/../bad.svg',
     'modules/image.svg',
+    'modules/hero.glb',
     'assets/file.exe',
     'other/main.js',
   ]) {
@@ -49,17 +53,23 @@ test('complete manifest and requested buckets use documented upload protocol', a
         '/picture.svg',
         '/art.webp',
         '/font.woff2',
+        '/heroes/Knight.glb',
       ]);
       const hashes = Object.values(manifest).map((entry) => entry.hash);
       assert.ok(hashes.every((hash) => /^[a-f0-9]{32}$/.test(hash)));
       return Response.json({
         success: true,
-        result: { jwt: 'UPLOAD_TOKEN', buckets: [[hashes[0]], [hashes[1]]] },
+        result: { jwt: 'UPLOAD_TOKEN', buckets: [[hashes[4]], [hashes[1]]] },
       });
     }
     assert.match(url, /assets\/upload\?base64=true$/);
     assert.equal(init.headers.Authorization, 'Bearer UPLOAD_TOKEN');
     assert.equal([...init.body.keys()].length, 1);
+    if (calls === 2) {
+      const part = [...init.body.values()][0];
+      assert.equal(part.type, 'model/gltf-binary');
+      assert.equal(await part.text(), 'Z2xURgIAAAA=');
+    }
     return Response.json(
       { success: true, result: calls === 3 ? { jwt: 'COMPLETION_TOKEN' } : {} },
       { status: calls === 3 ? 201 : 202 },

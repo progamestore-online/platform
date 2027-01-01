@@ -30,6 +30,7 @@ const types: Record<string, string> = {
   woff2: 'font/woff2',
   ttf: 'font/ttf',
   otf: 'font/otf',
+  glb: 'model/gltf-binary',
 };
 export function assetContentType(path: string): string | undefined {
   const filename = path.split('/').pop() ?? '';

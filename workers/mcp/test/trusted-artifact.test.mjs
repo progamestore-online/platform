@@ -13,9 +13,8 @@ const policy = {
 };
 const request = { runId: 7, sha, artifactName: 'bundle' };
 
-function zip(name, count = 1) {
-  const filename = Buffer.from(name),
-    content = Buffer.from('export default 1');
+function zip(name, count = 1, content = Buffer.from('export default 1')) {
+  const filename = Buffer.from(name);
   const local = Buffer.alloc(30);
   local.writeUInt32LE(0x04034b50);
   local.writeUInt32LE(content.length, 18);
@@ -49,6 +48,22 @@ test('extract accepts a safe module', async () =>
     new TextDecoder().decode((await extractArtifact(zip('index.mjs'), policy)).get('index.mjs')),
     'export default 1',
   ));
+
+// Minimal GLB 2.0 container with a padded JSON chunk and exact binary header.
+test('extract preserves binary GLB hero assets without accepting arbitrary binaries', async () => {
+  const json = Buffer.from('{"asset":{"version":"2.0"}}  ');
+  const glb = Buffer.alloc(20 + json.length);
+  glb.write('glTF');
+  glb.writeUInt32LE(2, 4);
+  glb.writeUInt32LE(glb.length, 8);
+  glb.writeUInt32LE(json.length, 12);
+  glb.write('JSON', 16);
+  json.copy(glb, 20);
+  const path = 'assets/heroes/Knight.glb';
+  const files = await extractArtifact(zip(path, 1, glb), policy);
+  assert.deepEqual(Buffer.from(files.get(path)), glb);
+  await assert.rejects(extractArtifact(zip('assets/heroes/Knight.bin', 1, glb), policy));
+});
 
 function mock(changes = {}) {
   return async (url, init) => {
