@@ -584,7 +584,7 @@ function canonicalContext(f) {
     expiresAt: operator.expiresAt,
     accountId: input.accountId,
     zoneId: input.zoneId,
-    namespaceId: 'c'.repeat(32),
+    namespaceId: 'f174e90a-fafe-4643-bbbc-4a0ed4fc8415',
     namespaceName: 'mock-games',
     trustedWorkers: false,
     tokenMode: 'single-namespace-editor-only',
@@ -796,4 +796,246 @@ test('WfP wildcard refuses pre-existing custom domains without verified whole-ho
     script: 'legacy-wildcard',
   });
   assert.throws(() => assertWfpVacancy(c, wfp, v), /preservation unresolved/);
+});
+
+const { uploadWfpNamespaceFirst } = await import('../src/wfp-namespace-upload.ts');
+async function httpFixture(bad = '') {
+  const f = await canonicalFixture(),
+    s = scenario(f.p),
+    oidc = await auth(f.p);
+  const plan = wfpFirstReadOnlyPlan(f.p, f.wfp);
+  const scope = {
+    profile: 'wfp-namespace-upload-v1',
+    mode: 'synthetic-only',
+    accountId: f.wfp.accountId,
+    namespaceId: f.wfp.namespaceId,
+    namespaceName: f.wfp.namespaceName,
+    scopeReceiptSha256: f.wfp.scopeReceiptSha256,
+    authorizationId: f.wfp.authorizationId,
+    expiresAt: f.wfp.expiresAt,
+    tokenMode: 'single-namespace-editor-only',
+    exclusiveWriter: true,
+    untrustedNamespace: true,
+    hostMappingAbsent: true,
+  };
+  f.ctx.namespaceUploadConfig = () => scope;
+  let script = null,
+    moduleContent = '',
+    calls = [],
+    bucketCount = 0,
+    putCount = 0;
+  const editor = 'synthetic-wfp-namespace-editor',
+    session = 'synthetic-wfp-session',
+    completion = 'synthetic-wfp-completion';
+  const envelope = (result, status = 200) =>
+    Response.json({ success: true, errors: [], messages: [], result }, { status });
+  const transport = {
+    mode: 'synthetic-only',
+    namespaceToken: async () => editor,
+    namespaceReadback: async () => ({
+      success: true,
+      errors: [],
+      messages: [],
+      result: {
+        namespace_id:
+          bad === 'namespace-id' ? 'f174e90a-fafe-4643-bbbc-4a0ed4fc8416' : f.wfp.namespaceId,
+        namespace_name: f.wfp.namespaceName,
+        trusted_workers: false,
+        script_count: (script ? 1 : 0) + (bad === 'incomplete-list' ? 1 : 0),
+      },
+    }),
+    occupancy: {
+      mode: 'mock-only',
+      inventory: async () => {
+        const v = occupancy(f.wfp);
+        if (script) v.scripts = [{ name: script.id, tag: script.tag }];
+        if (bad === 'domain-collision' || (bad === 'post-route-drift' && script))
+          v.baseline.customDomains = [
+            { id: '6'.repeat(32), hostname: 'protected.progamestore.online' },
+          ];
+        return v;
+      },
+    },
+    providerFetch: async (url, init) => {
+      const u = new URL(String(url)),
+        path = u.pathname.replace('/client/v4', '');
+      assert.equal(u.hostname, 'api.cloudflare.com');
+      assert.equal(init.redirect, 'error');
+      const meth = init.method;
+      calls.push(meth + ' ' + path);
+      const editorCall = !path.endsWith('/assets/upload');
+      assert.equal(init.headers.Authorization, 'Bearer ' + (editorCall ? editor : session));
+      if (meth === 'GET' && path === plan.scriptPath.slice(0, plan.scriptPath.lastIndexOf('/')))
+        return envelope(script ? [{ dispatch_namespace: f.wfp.namespaceName, script }] : []);
+      if (meth === 'POST' && path === plan.assetSessionPath) {
+        const m = JSON.parse(init.body).manifest,
+          keys = Object.values(m).map((x) => x.hash);
+        assert.equal(Object.keys(m).length, 3);
+        assert.ok(m['/pgs-release-proof.json']);
+        assert.equal(
+          f.db
+            .prepare('SELECT state FROM wfp_namespace_upload')
+            .get()
+            .state.includes('ASSET_SESSION_WRITE_INTENT'),
+          true,
+        );
+        if (bad === 'shared-token') return envelope({ jwt: editor, buckets: [] });
+        if (bad === 'bad-bucket') return envelope({ jwt: session, buckets: [['0'.repeat(32)]] });
+        return envelope({
+          jwt: session,
+          buckets: bad === 'cache-hit' ? [] : [[keys[0]], keys.slice(1)],
+        });
+      }
+      if (meth === 'POST' && path.endsWith('/assets/upload')) {
+        assert.equal(u.search, '?base64=true');
+        bucketCount++;
+        assert.ok(init.body instanceof FormData);
+        for (const [k, v] of init.body) {
+          assert.match(k, /^[a-f0-9]{32}$/);
+          assert.ok(v instanceof Blob);
+        }
+        return envelope(
+          bucketCount === 2 ? { jwt: completion } : {},
+          bucketCount === 2 ? 201 : 202,
+        );
+      }
+      if (meth === 'PUT' && path === plan.scriptPath) {
+        putCount++;
+        assert.equal(
+          f.db
+            .prepare('SELECT state FROM wfp_namespace_upload')
+            .get()
+            .state.includes('SCRIPT_PUT_WRITE_INTENT'),
+          true,
+        );
+        const m = JSON.parse(await init.body.get('metadata').text());
+        assert.deepEqual(m.migrations, { new_tag: 'v1', new_sqlite_classes: ['RoomDO'] });
+        assert.deepEqual(m.bindings, [
+          { type: 'assets', name: 'ASSETS' },
+          { type: 'durable_object_namespace', name: 'ROOM', class_name: 'RoomDO' },
+        ]);
+        assert.equal(m.assets.jwt, bad === 'cache-hit' ? session : completion);
+        assert.equal(m.assets.config.run_worker_first, false);
+        assert.equal(init.body.get('worker.js').type, 'application/javascript+module');
+        moduleContent = await init.body.get('worker.js').text();
+        assert.equal(moduleContent, 'export default {}');
+        script = {
+          id: plan.scriptName,
+          tag: '8'.repeat(32),
+          etag: 'mock-etag',
+          migration_tag: 'v1',
+          has_assets: true,
+          has_modules: true,
+          compatibility_date: f.p.compatibilityDate,
+          compatibility_flags: [],
+          tags: m.tags,
+          exports: { RoomDO: { type: 'durable-object', storage: 'sqlite' } },
+        };
+        if (bad === 'lost-put') throw new Error('synthetic timeout after upload');
+        return envelope({ ...script, entry_point: 'worker.js' });
+      }
+      if (meth === 'GET' && path === plan.scriptPath)
+        return envelope({ dispatch_namespace: f.wfp.namespaceName, script });
+      if (meth === 'GET' && path === plan.scriptPath + '/bindings')
+        return envelope([
+          { type: 'assets', name: 'ASSETS' },
+          {
+            type: 'durable_object_namespace',
+            name: 'ROOM',
+            class_name: 'RoomDO',
+            namespace_id: '2'.repeat(32),
+            ...(bad === 'foreign-do' ? { script_name: 'foreign' } : {}),
+          },
+        ]);
+      if (meth === 'GET' && path === plan.scriptPath + '/content') {
+        const form = new FormData();
+        form.append(
+          'worker.js',
+          new Blob([bad === 'wrong-module' ? 'not source' : moduleContent], {
+            type: 'application/javascript+module',
+          }),
+          'worker.js',
+        );
+        return new Response(form);
+      }
+      throw new Error('unexpected synthetic provider call');
+    },
+  };
+  const invoke = () =>
+    uploadWfpNamespaceFirst(
+      f.ctx,
+      input.gameId,
+      input.creationId,
+      { gameId: input.gameId, ...s.body },
+      oidc,
+      async () => 'app-read-mock',
+      s.fetcher,
+      transport,
+    );
+  return {
+    ...f,
+    scope,
+    transport,
+    invoke,
+    count: () => putCount,
+    callLog: () => calls,
+    readState: () => JSON.parse(f.db.prepare('SELECT state FROM wfp_namespace_upload').get().state),
+  };
+}
+test('synthetic namespaced HTTP adapter uploads exact manifest, buckets and one ES-module PUT, then blocks public receipt', async () => {
+  const f = await httpFixture(),
+    r = await f.invoke();
+  assert.equal(r.status, 'BLOCKED_ASSET_BYTES_AND_PUBLICATION_UNVERIFIED');
+  assert.equal(f.count(), 1);
+  assert.equal(f.readState().stage, r.status);
+  assert.equal(f.callLog().filter((c) => c.startsWith('POST ')).length, 3);
+  assert.ok(f.callLog().every((c) => !c.includes('/routes')));
+  assert.ok(
+    !JSON.stringify(f.db.prepare('SELECT state FROM wfp_namespace_upload_audit').all()).includes(
+      'synthetic-wfp-',
+    ),
+  );
+  await assert.rejects(f.invoke);
+  assert.equal(f.count(), 1);
+  const cached = await httpFixture('cache-hit');
+  assert.equal((await cached.invoke()).status, r.status);
+  assert.equal(cached.count(), 1);
+});
+test('namespace HTTP adapter fails closed for scope, incomplete namespace inventory and pre-existing domain collisions', async () => {
+  for (const bad of ['namespace-id', 'incomplete-list', 'domain-collision']) {
+    const f = await httpFixture(bad);
+    await assert.rejects(f.invoke);
+    assert.equal(f.callLog().filter((c) => /^(POST|PUT)/.test(c)).length, 0);
+  }
+  const f = await httpFixture();
+  f.scope.mode = 'live';
+  await assert.rejects(f.invoke);
+  assert.equal(f.callLog().length, 0);
+  const old = await canonicalFixture();
+  assert.throws(() => wfpFirstReadOnlyPlan(old.p, { ...old.wfp, namespaceId: 'c'.repeat(32) }));
+});
+test('unknown asset bucket, lost PUT and mismatched DO/module readback stay fenced without replay', async () => {
+  for (const bad of [
+    'bad-bucket',
+    'shared-token',
+    'lost-put',
+    'foreign-do',
+    'wrong-module',
+    'post-route-drift',
+  ]) {
+    const f = await httpFixture(bad);
+    await assert.rejects(f.invoke, /fenced/);
+    const calls = f.count();
+    assert.equal(calls, ['bad-bucket', 'shared-token'].includes(bad) ? 0 : 1);
+    assert.equal(f.readState().stage, 'AMBIGUOUS_OR_REJECTED_NO_RETRY');
+    await assert.rejects(f.invoke);
+    assert.equal(f.count(), calls);
+  }
+});
+
+test('concurrent exact WfP HTTP attempts can acquire only one durable writer', async () => {
+  const f = await httpFixture();
+  const results = await Promise.allSettled([f.invoke(), f.invoke()]);
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.equal(f.count(), 1);
 });

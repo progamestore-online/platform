@@ -24,7 +24,7 @@ const operatorSchema = z.strictObject({
   expiresAt: positive,
   accountId: cfId,
   zoneId: cfId,
-  namespaceId: cfId,
+  namespaceId: z.string().uuid(),
   namespaceName: name,
   trustedWorkers: z.literal(false),
   tokenMode: z.literal('single-namespace-editor-only'),
@@ -45,7 +45,7 @@ const requestSchema = z.strictObject({
 });
 const occupancySchema = z.strictObject({
   accountId: cfId,
-  namespaceId: cfId,
+  namespaceId: z.string().uuid(),
   namespaceName: name,
   trustedWorkers: z.literal(false),
   scriptsComplete: z.literal(true),
