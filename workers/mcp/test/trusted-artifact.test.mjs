@@ -373,3 +373,15 @@ test('opted-in storage pool never accepts a metadata redirect, non-302, second r
     assert.equal(calls, ['secondary', 'wrong-bytes'].includes(variant) ? 1 : 0, variant);
   }
 });
+
+test('supports webmanifest asset without admitting it as executable module', async () => {
+  const path = 'assets/manifest.webmanifest';
+  const data = Buffer.from('{"name":"Test"}');
+  const files = await extractArtifact(zip(path, 1, data), policy);
+  const { parseArtifactManifest } = await import('../src/artifact-manifest.ts');
+  const { assets } = await parseArtifactManifest(files);
+  assert.equal(assets[0].contentType, 'application/manifest+json');
+  await assert.rejects(
+    parseArtifactManifest(new Map([['modules/manifest.webmanifest', new Uint8Array(data)]])),
+  );
+});

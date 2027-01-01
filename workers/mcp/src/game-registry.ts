@@ -11,7 +11,7 @@ import {
 } from './github.js';
 import { type GitHubCredentialEnv, githubToken } from './github-app.js';
 import type { Template } from './scaffold.js';
-import type { RecoveryEvidence } from './trusted-recovery.js';
+import { type RecoveryEvidence, recoveryPolicy } from './trusted-recovery.js';
 import type { ReleaseEvidence, ReleaseReceipt, ReleaseState } from './trusted-release.js';
 
 export interface GameRecord extends Record<string, string | null> {
@@ -335,11 +335,12 @@ export class GameRegistry extends DurableObject {
         attemptId: string | null;
         leaseExpiresAt: number | null;
         pendingEvidence: string | null;
+        priorReceipt: number;
         error: string | null;
       }>(
         `SELECT c.game_id AS gameId, c.owner_id AS ownerId, g.repo, c.template, c.repo_id AS repoId,
       COALESCE(r.phase, 'CREATED') AS phase, r.artifact_sha AS artifactSha,
-      r.deployment_id AS deploymentId, r.deployed_at AS deployedAt, r.evidence, r.attempt_id AS attemptId, r.lease_expires_at AS leaseExpiresAt, r.pending_evidence AS pendingEvidence, r.error
+      r.deployment_id AS deploymentId, r.deployed_at AS deployedAt, r.evidence, r.attempt_id AS attemptId, r.lease_expires_at AS leaseExpiresAt, r.pending_evidence AS pendingEvidence, r.error, EXISTS(SELECT 1 FROM trusted_release_history h WHERE h.game_id=c.game_id) AS priorReceipt
       FROM creations c JOIN games g ON g.id = c.game_id AND g.owner_id = c.owner_id
       LEFT JOIN trusted_releases r ON r.game_id = c.game_id
       WHERE c.game_id = ? AND c.owner_step IN ('done', 'already') AND c.repo_id IS NOT NULL`,
@@ -360,6 +361,7 @@ export class GameRegistry extends DurableObject {
     return {
       ...row,
       receipt,
+      hasPriorReceipt: row.priorReceipt === 1,
       pendingEvidence: row.pendingEvidence ? JSON.parse(row.pendingEvidence) : null,
     };
   }
@@ -610,11 +612,23 @@ export class GameRegistry extends DurableObject {
     evidence: RecoveryEvidence,
     confirmationDigest: string,
   ): Promise<void> {
-    const flags = this.env as { TRUSTED_PUBLISHER_ENABLED?: string; MCP_READ_ONLY?: string };
+    const flags = this.env as {
+      TRUSTED_PUBLISHER_ENABLED?: string;
+      MCP_READ_ONLY?: string;
+      TRUSTED_PUBLISHER_RECOVERY?: string;
+    };
+    const policy = recoveryPolicy(flags);
     if (
       flags.TRUSTED_PUBLISHER_ENABLED !== 'false' ||
       flags.MCP_READ_ONLY === '1' ||
-      evidence.gameId !== 'jade-arena' ||
+      !policy ||
+      policy.gameId !== evidence.gameId ||
+      policy.failedSha !== evidence.failedSha ||
+      policy.releaseRunId !== evidence.releaseRunId ||
+      policy.buildRunId !== evidence.buildRunId ||
+      policy.artifactId !== evidence.artifactId ||
+      policy.artifactDigest !== evidence.artifactDigest ||
+      JSON.stringify(policy.baseline) !== JSON.stringify(evidence.baseline) ||
       !evidence.ownerId ||
       !/^[a-f0-9]{40}$/.test(evidence.failedSha) ||
       !/^[0-9a-f-]{36}$/i.test(evidence.attemptId) ||
@@ -643,6 +657,7 @@ export class GameRegistry extends DurableObject {
         WHERE game_id = ? AND phase = 'RECOVERY_REQUIRED' AND attempt_id = ? AND artifact_sha = ?
           AND pending_evidence IS NULL AND evidence IS NULL AND deployment_id IS NULL AND deployed_at IS NULL AND lease_expires_at IS NULL
           AND error = 'Provider reconciliation required'
+          AND NOT EXISTS (SELECT 1 FROM trusted_release_history h WHERE h.game_id=trusted_releases.game_id)
           AND EXISTS (SELECT 1 FROM creations c JOIN games g ON g.id = c.game_id AND g.owner_id = c.owner_id WHERE c.game_id = trusted_releases.game_id AND c.owner_id = ? AND c.owner_step IN ('done','already') AND c.repo_id IS NOT NULL)
         RETURNING game_id`,
           evidence.gameId,

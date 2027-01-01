@@ -16,6 +16,7 @@ const types: Record<string, string> = {
   html: 'text/html',
   css: 'text/css',
   json: 'application/json',
+  webmanifest: 'application/manifest+json',
   txt: 'text/plain',
   map: 'application/json',
   svg: 'image/svg+xml',

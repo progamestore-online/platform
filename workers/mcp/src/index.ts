@@ -259,8 +259,8 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
       'get_trusted_release_recovery',
       {
         description:
-          'Owner-only read-only inspection of an operator-registered unpublished Jade Arena failed release. Shows exact verified recovery evidence and confirmation digest if safe; does not abandon, deploy, or retry.',
-        inputSchema: { game_id: z.literal('jade-arena') },
+          'Owner-only read-only inspection of an operator-registered unpublished failed release. Shows exact verified recovery evidence and confirmation digest if safe; does not abandon, deploy, or retry.',
+        inputSchema: { game_id: z.string().regex(/^[a-z][a-z0-9-]{0,46}[a-z0-9]$/) },
         annotations,
       },
       async ({ game_id }) =>
@@ -270,9 +270,9 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
       'abandon_unpublished_release',
       {
         description:
-          'Owner-only one-time abandonment of the exact reviewed unpublished Jade attempt, using fresh recovery status confirmation_digest and explicit confirm. Requires publisher disabled, verified unchanged prior provider, terminal failed run/gate and exact audit CAS. Does not delete staged artifact, deploy, or retry.',
+          'Owner-only one-time abandonment of the exact reviewed unpublished game attempt, using fresh recovery status confirmation_digest and explicit confirm. Requires publisher disabled, verified unchanged prior provider, terminal failed run/gate and exact audit CAS. Does not delete staged artifact, deploy, or retry.',
         inputSchema: {
-          game_id: z.literal('jade-arena'),
+          game_id: z.string().regex(/^[a-z][a-z0-9-]{0,46}[a-z0-9]$/),
           confirmation_digest: z.string().regex(/^sha256:[a-f0-9]{64}$/),
           confirm: z.boolean(),
         },

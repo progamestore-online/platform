@@ -122,6 +122,7 @@ export interface ReleaseState extends ReleaseTarget {
   attemptId?: string | null;
   leaseExpiresAt?: number | null;
   pendingEvidence?: ReleaseEvidence | null;
+  hasPriorReceipt?: boolean;
 }
 export interface ReleaseStore {
   getRelease(gameId: string): Promise<ReleaseState | null>;
@@ -192,7 +193,8 @@ export type RegisteredBinding =
       namespace_id: string;
     }
   | { name: string; type: 'service'; service: string; environment: string; entrypoint?: string }
-  | { name: string; type: 'assets' };
+  | { name: string; type: 'assets' }
+  | { name: string; type: 'secret_text' };
 
 /** A comparison only: Cloudflare does not document the ETag as a bundle SHA-256 proof. */
 export async function inspectVersionHash(
@@ -281,6 +283,10 @@ function canonicalBindings(bindings: RegisteredBinding[], readbackWorker?: strin
         if (binding.entrypoint !== undefined && !binding.entrypoint) return null;
         break;
       case 'assets':
+        identity = [binding.name, binding.type];
+        break;
+      case 'secret_text':
+        if (Object.keys(binding).some((key) => key !== 'name' && key !== 'type')) return null;
         identity = [binding.name, binding.type];
         break;
       default:
@@ -439,6 +445,10 @@ export class CloudflareWorkerProvider {
     );
   }
 
+  private hasInheritedSecret(): boolean {
+    return (this.registered.bindingResources ?? []).some((b) => b.type === 'secret_text');
+  }
+
   private matchesBindingReadback(bindings: RegisteredBinding[]): boolean {
     const r = this.registered;
     const actual = canonicalBindings(bindings, r.workerName);
@@ -466,7 +476,7 @@ export class CloudflareWorkerProvider {
         return body;
       };
       const base = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(r.accountId)}/workers/scripts/${encodeURIComponent(r.workerName)}`;
-      if (this.hasDurableObject()) {
+      if (this.hasDurableObject() || this.hasInheritedSecret()) {
         // The active version's resources expose the actual DO namespace identity.
         // Never substitute a settings binding name or infer an ID from class/script.
         const deployments = await get(`${base}/deployments`);
@@ -567,7 +577,8 @@ export class CloudflareWorkerProvider {
       };
       if (
         version?.id !== evidence.versionId ||
-        (this.hasDurableObject() && !this.matchesBindingReadback(version.resources?.bindings ?? []))
+        ((this.hasDurableObject() || this.hasInheritedSecret()) &&
+          !this.matchesBindingReadback(version.resources?.bindings ?? []))
       )
         return false;
       const deployments = (await get(`${base}/deployments`)) as {
@@ -702,6 +713,69 @@ export class CloudflareWorkerProvider {
     ).join('');
   }
 
+  /** Legacy multipart inheritance is from the latest uploaded version, not necessarily live.
+   * Check the authoritative API ordering and exact active identity immediately before use.
+   * No secret value is requested or transferred. Reject all unactivated version drift. */
+  private async verifySecretInheritance(
+    expected?: { deploymentId: string; versionId: string },
+    uploadedId?: string,
+  ): Promise<{ deploymentId: string; versionId: string }> {
+    const r = this.registered;
+    const base = `https://api.cloudflare.com/client/v4/accounts/${r.accountId}/workers/scripts/${r.workerName}`;
+    const get = async (path: string) => {
+      const response = await this.fetchFn(base + path, {
+        headers: { Authorization: `Bearer ${this.credential}` },
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!response.ok) throw new Error('Inheritance read unavailable');
+      const body = (await response.json()) as { success?: boolean; result?: unknown };
+      if (body.success !== true) throw new Error('Inheritance read unavailable');
+      return body.result;
+    };
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const d = (await get('/deployments')) as {
+      deployments?: Array<{
+        id: string;
+        strategy: string;
+        versions?: Array<{ version_id: string; percentage: number }>;
+      }>;
+    };
+    const active = d?.deployments?.[0];
+    const versionId = active?.versions?.[0]?.version_id;
+    if (
+      !active ||
+      !uuid.test(active.id) ||
+      active.strategy !== 'percentage' ||
+      active.versions?.length !== 1 ||
+      active.versions[0].percentage !== 100 ||
+      !versionId ||
+      !uuid.test(versionId) ||
+      active.id === versionId ||
+      (expected && (expected.deploymentId !== active.id || expected.versionId !== versionId))
+    )
+      throw new Error('Active inheritance source drift');
+    const latest = (await get('/versions?page=1&per_page=1&deployable=false')) as {
+      items?: Array<{ id: string }>;
+    };
+    const expectedLatest = uploadedId ?? versionId;
+    if (
+      !Array.isArray(latest?.items) ||
+      latest.items.length !== 1 ||
+      latest.items[0].id !== expectedLatest
+    )
+      throw new Error('Latest inheritance source drift');
+    for (const id of new Set([versionId, expectedLatest])) {
+      const v = (await get(`/versions/${id}`)) as {
+        id: string;
+        resources?: { bindings?: RegisteredBinding[] };
+      };
+      if (v?.id !== id || !this.matchesBindingReadback(v.resources?.bindings ?? []))
+        throw new Error('Inherited binding identity drift');
+    }
+    return { deploymentId: active.id, versionId };
+  }
+
   /** Transport for an already authenticated, fenced attempt. */
   async publishVerified(
     store: VerifiedArtifactStore,
@@ -752,6 +826,9 @@ export class CloudflareWorkerProvider {
       stage = 'ACTIVE_TARGET_PREFLIGHT';
       if (!(await this.verifyDeployedTarget()))
         throw new Error('Cloudflare target verification failed');
+      const inheritance = this.hasInheritedSecret()
+        ? await this.verifySecretInheritance()
+        : undefined;
       stage = 'VERSION_METADATA';
       // Validate all version metadata before the first provider write.
       await this.createAssetMetadata(r, 'preflight-only');
@@ -802,15 +879,21 @@ export class CloudflareWorkerProvider {
       };
       stage = 'VERSION_UPLOAD';
       if (beforeProviderWrite) await beforeProviderWrite();
-      const versionId = await post(`${base}/versions`, form);
+      if (inheritance) await this.verifySecretInheritance(inheritance);
+      const versionId = await post(
+        `${base}/versions${inheritance ? '?bindings_inherit=strict' : ''}`,
+        form,
+      );
       stage = 'ACTIVE_TARGET_AFTER_UPLOAD';
       // Uploading a version does not change traffic. Re-read the active DO
       // namespace after the upload too, before the final main/fence assertion.
-      if (this.hasDurableObject() && !(await this.verifyDeployedTarget()))
-        throw new Error('Cloudflare Durable Object identity changed');
+      if ((this.hasDurableObject() || inheritance) && !(await this.verifyDeployedTarget()))
+        throw new Error('Cloudflare binding identity changed');
+      if (inheritance) await this.verifySecretInheritance(inheritance, versionId);
       // Reconfirm the lease and current source immediately before changing traffic.
       stage = 'VERSION_CHECKPOINT';
       if (beforeActivate) await beforeActivate(versionId);
+      if (inheritance) await this.verifySecretInheritance(inheritance, versionId);
       stage = 'ACTIVATION';
       const deploymentId = await post(
         `${base}/deployments`,

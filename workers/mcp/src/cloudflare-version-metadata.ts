@@ -54,6 +54,11 @@ export function createAssetVersionMetadata(
     switch (b.type) {
       case 'assets':
         return { type: b.type, name: b.name };
+      case 'secret_text':
+        // Exact same-name inheritance; never read or upload a secret value.
+        if (Object.keys(b).some((key) => key !== 'name' && key !== 'type'))
+          throw new Error('Invalid secret binding');
+        return { type: 'inherit', name: b.name, version_id: 'latest' };
       case 'service':
         if (!b.service || !b.environment || (b.entrypoint !== undefined && !b.entrypoint))
           throw new Error('Invalid service binding');

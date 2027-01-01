@@ -10,7 +10,7 @@ import {
 } from './trusted-publisher.js';
 import { CloudflareWorkerProvider, type ReleaseState } from './trusted-release.js';
 
-const gameId = 'jade-arena';
+const gameIdSchema = z.string().regex(/^[a-z][a-z0-9-]{0,46}[a-z0-9]$/);
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
 const digest = z.string().regex(/^sha256:[a-f0-9]{64}$/);
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
@@ -18,14 +18,20 @@ const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const gateName = 'PGS_TRUSTED_PILOT_ENABLED';
 const maxAge = 5 * 60_000;
 const attestationSchema = z.strictObject({
-  gameId: z.literal(gameId),
+  gameId: gameIdSchema,
   releaseRunId: id,
   value: z.literal('false'),
   observedAt: z.string().datetime({ offset: true }),
   updatedAt: z.string().datetime({ offset: true }),
 });
+const historyItem = z.strictObject({ id: uuid, createdOn: z.string().datetime({ offset: true }) });
+const historyList = z
+  .array(historyItem)
+  .min(1)
+  .max(100)
+  .refine((items) => new Set(items.map((item) => item.id)).size === items.length);
 const recoverySchema = z.strictObject({
-  gameId: z.literal(gameId),
+  gameId: gameIdSchema,
   failedSha: sha,
   failedJobWorkflowSha: sha,
   releaseRunId: id,
@@ -37,13 +43,18 @@ const recoverySchema = z.strictObject({
     versionId: uuid,
     deploymentId: uuid,
     routeId: z.string().regex(/^[a-f0-9]{32}$/),
-    proofSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    proofSha256: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .nullable(),
+    versions: historyList.optional(),
+    deployments: historyList.optional(),
   }),
   gateAttestation: attestationSchema.optional(),
 });
 type RecoveryPolicy = z.infer<typeof recoverySchema>;
 export interface TrustedRecoveryConfig extends PublisherConfig {
-  /** Independently reviewed operator config for exactly one unpublished Jade attempt. */
+  /** Independently reviewed operator config for exactly one unpublished attempt. */
   TRUSTED_PUBLISHER_RECOVERY?: string;
 }
 export interface RecoveryEvidence {
@@ -79,11 +90,24 @@ export async function recoveryEvidenceDigest(evidence: RecoveryEvidence): Promis
   );
   return `sha256:${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
-function recoveryPolicy(config: TrustedRecoveryConfig): RecoveryPolicy | null {
+export function recoveryPolicy(
+  config: Pick<TrustedRecoveryConfig, 'TRUSTED_PUBLISHER_RECOVERY'>,
+): RecoveryPolicy | null {
   try {
     const raw = config.TRUSTED_PUBLISHER_RECOVERY;
     if (!raw || raw.length > 8192) return null;
-    return recoverySchema.parse(JSON.parse(raw));
+    const policy = recoverySchema.parse(JSON.parse(raw));
+    const b = policy.baseline;
+    if (
+      Boolean(b.versions) !== Boolean(b.deployments) ||
+      (policy.gameId !== 'jade-arena' && (!b.versions || !b.deployments)) ||
+      (b.versions && !b.versions.some((v) => v.id === b.versionId)) ||
+      (b.deployments && !b.deployments.some((v) => v.id === b.deploymentId))
+    )
+      return null;
+    if (b.proofSha256 === null && (!b.versions || !b.deployments)) return null;
+    if (policy.gateAttestation && policy.gateAttestation.gameId !== policy.gameId) return null;
+    return policy;
   } catch {
     return null;
   }
@@ -188,7 +212,16 @@ async function exactHistory(
   token: string,
   kind: 'versions' | 'deployments',
   expectedId: string,
+  expectedHistory?: z.infer<typeof historyList>,
+  startedAt?: number,
 ): Promise<boolean> {
+  const count = expectedHistory?.length ?? 1;
+  if (
+    expectedHistory &&
+    (!Number.isFinite(startedAt) ||
+      expectedHistory.some((item) => Date.parse(item.createdOn) >= startedAt!))
+  )
+    return false;
   for (const page of [1, 2]) {
     const result = await readJson(
       fetcher,
@@ -203,7 +236,7 @@ async function exactHistory(
       result.status !== 200 ||
       data?.success !== true ||
       !Array.isArray(list) ||
-      list.length !== (page === 1 ? 1 : 0)
+      list.length !== (page === 1 ? count : 0)
     )
       return false;
     if (data?.result_info !== undefined && !meta) return false;
@@ -211,19 +244,44 @@ async function exactHistory(
       meta &&
       ((meta.page !== undefined && meta.page !== page) ||
         (meta.count !== undefined && meta.count !== list.length) ||
-        (meta.total_count !== undefined && meta.total_count !== 1) ||
+        (meta.total_count !== undefined && meta.total_count !== count) ||
         (meta.total_pages !== undefined && meta.total_pages !== 1) ||
         ('cursor' in meta && meta.cursor))
     )
       return false;
-    if (page === 1 && object(list[0])?.id !== expectedId) return false;
+    if (page === 1) {
+      if (object(list[0])?.id !== expectedId) return false;
+      if (expectedHistory) {
+        const actual = list.map((item) => {
+          const row = object(item);
+          return {
+            id: row?.id,
+            createdOn: kind === 'versions' ? object(row?.metadata)?.created_on : row?.created_on,
+          };
+        });
+        if (
+          new Set(actual.map((item) => item.id)).size !== count ||
+          actual.some(
+            (item) =>
+              typeof item.id !== 'string' ||
+              typeof item.createdOn !== 'string' ||
+              !Number.isFinite(Date.parse(item.createdOn)) ||
+              Date.parse(item.createdOn) >= startedAt! ||
+              !expectedHistory.some(
+                (expected) => expected.id === item.id && expected.createdOn === item.createdOn,
+              ),
+          )
+        )
+          return false;
+      }
+    }
     // Complete provider pagination metadata proves single-page history. Older
     // APIs omit it, so insist on an explicit empty second page in that case.
     if (
       page === 1 &&
       meta?.page === 1 &&
-      meta.count === 1 &&
-      meta.total_count === 1 &&
+      meta.count === count &&
+      meta.total_count === count &&
       meta.total_pages === 1
     )
       return true;
@@ -242,15 +300,17 @@ export async function inspectTrustedRecovery(
 ) {
   const registration = loadRegistration(config, requestedGameId);
   const policy = recoveryPolicy(config);
+  const gameId = requestedGameId;
   if (
-    requestedGameId !== gameId ||
+    !gameIdSchema.safeParse(gameId).success ||
     !registration ||
     !policy ||
+    policy.gameId !== gameId ||
     policy.baseline.routeId !== registration.target.routeId ||
     policy.baseline.sourceSha === policy.failedSha ||
     policy.baseline.versionId === policy.baseline.deploymentId
   )
-    throw new Error('Jade recovery is not configured');
+    throw new Error('Game recovery is not configured');
   const target = await registry.getRelease(gameId);
   if (
     !target ||
@@ -280,7 +340,8 @@ export async function inspectTrustedRecovery(
     target.pendingEvidence ||
     target.leaseExpiresAt !== null ||
     target.error !== 'Provider reconciliation required' ||
-    target.receipt
+    target.receipt ||
+    target.hasPriorReceipt
   )
     return blocked('NOT_UNPUBLISHED_FAILED_ATTEMPT');
   let stage: Blocker = 'GITHUB_APP_UNAVAILABLE';
@@ -310,6 +371,9 @@ export async function inspectTrustedRecovery(
     const failed = await gh(`/actions/runs/${policy.releaseRunId}`);
     const ref = `progamestore-online/platform/.github/workflows/pgs-trusted-release.yml@${policy.failedJobWorkflowSha}`;
     const finishedAt = Date.parse(typeof failed?.updated_at === 'string' ? failed.updated_at : '');
+    const startedAt = Date.parse(
+      typeof failed?.run_started_at === 'string' ? failed.run_started_at : '',
+    );
     if (
       failed?.id !== policy.releaseRunId ||
       failed.path !== registration.releaseWorkflowPath ||
@@ -325,6 +389,7 @@ export async function inspectTrustedRecovery(
       object(failed.referenced_workflows[0])?.path !== ref ||
       object(failed.referenced_workflows[0])?.sha !== policy.failedJobWorkflowSha ||
       !Number.isFinite(finishedAt) ||
+      (policy.baseline.versions && (!Number.isFinite(startedAt) || startedAt > finishedAt)) ||
       finishedAt > now ||
       (await gh('/commits/main'))?.sha !== policy.failedSha
     )
@@ -409,6 +474,8 @@ export async function inspectTrustedRecovery(
         config.TRUSTED_PUBLISHER_CF_TOKEN,
         'versions',
         policy.baseline.versionId,
+        policy.baseline.versions,
+        startedAt,
       )) ||
       !(await exactHistory(
         fetcher,
@@ -416,6 +483,8 @@ export async function inspectTrustedRecovery(
         config.TRUSTED_PUBLISHER_CF_TOKEN,
         'deployments',
         policy.baseline.deploymentId,
+        policy.baseline.deployments,
+        startedAt,
       ))
     )
       return blocked(stage);
@@ -452,6 +521,8 @@ export async function inspectTrustedRecovery(
         config.TRUSTED_PUBLISHER_CF_TOKEN,
         'versions',
         policy.baseline.versionId,
+        policy.baseline.versions,
+        startedAt,
       )) ||
       !(await exactHistory(
         fetcher,
@@ -459,6 +530,8 @@ export async function inspectTrustedRecovery(
         config.TRUSTED_PUBLISHER_CF_TOKEN,
         'deployments',
         policy.baseline.deploymentId,
+        policy.baseline.deployments,
+        startedAt,
       ))
     )
       return blocked(stage);
@@ -547,7 +620,7 @@ export async function confirmTrustedRecovery(
   }
   return {
     status: 'ABANDONED_UNPUBLISHED_ATTEMPT',
-    gameId,
+    gameId: requestedGameId,
     failedSha: status.failedSha,
     attemptId: status.attemptId,
     confirmationDigest,

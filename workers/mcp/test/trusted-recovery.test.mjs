@@ -30,7 +30,7 @@ const gameId = 'jade-arena',
   namespace = '5'.repeat(32),
   proof = 'old PWA manifest';
 const hash = (v) => createHash('sha256').update(v).digest('hex');
-const registration = {
+const jadeRegistration = {
   gameId,
   repoId: 123,
   repoOwnerId: 456,
@@ -128,7 +128,17 @@ const basePolicy = {
   baseline: { sourceSha: priorSha, versionId, deploymentId, routeId, proofSha256: hash(proof) },
   gateAttestation: { gameId, releaseRunId: 8, value: 'false', observedAt, updatedAt },
 };
-async function scenario(bad = '') {
+async function scenario(bad = '', generalized = false) {
+  const gameId = generalized ? 'canvas-club' : 'jade-arena',
+    repo = `progamestore-online/${gameId}`;
+  const registration = structuredClone(jadeRegistration);
+  registration.gameId = gameId;
+  registration.target.routePattern = `${gameId}.progamestore.online/*`;
+  const olderVersion = '44444444-4444-4444-8444-444444444444',
+    olderDeployment = '55555555-5555-4555-8555-555555555555';
+  const start = new Date(now - 20000).toISOString(),
+    createdOn = new Date(now - 30000).toISOString(),
+    olderCreated = new Date(now - 40000).toISOString();
   const objects = new Map();
   let r2Writes = 0,
     abandonCalls = 0,
@@ -157,6 +167,20 @@ async function scenario(bad = '') {
   );
   r2Writes = 0;
   const confPolicy = structuredClone(basePolicy);
+  if (generalized) {
+    confPolicy.gameId = gameId;
+    confPolicy.gateAttestation.gameId = gameId;
+    confPolicy.baseline.proofSha256 = null;
+    confPolicy.baseline.versions = [
+      { id: versionId, createdOn },
+      { id: olderVersion, createdOn: olderCreated },
+    ];
+    confPolicy.baseline.deployments = [
+      { id: deploymentId, createdOn },
+      { id: olderDeployment, createdOn: olderCreated },
+    ];
+    if (bad === 'missing-history') delete confPolicy.baseline.versions;
+  }
   if (bad === 'stale')
     confPolicy.gateAttestation.observedAt = new Date(now - 6 * 60_000).toISOString();
   if (bad === 'missing') delete confPolicy.gateAttestation;
@@ -182,6 +206,7 @@ async function scenario(bad = '') {
     attemptId,
     leaseExpiresAt: null,
     receipt: null,
+    hasPriorReceipt: bad === 'prior-receipt',
     pendingEvidence: bad === 'pending' ? { versionId } : null,
   };
   const registry = {
@@ -240,6 +265,7 @@ async function scenario(bad = '') {
           event: 'workflow_run',
           conclusion: bad === 'not-terminal' ? 'success' : 'failure',
           updated_at: finishedAt,
+          run_started_at: start,
           referenced_workflows: [
             {
               path: `progamestore-online/platform/.github/workflows/pgs-trusted-release.yml@${failedPin}`,
@@ -316,10 +342,13 @@ async function scenario(bad = '') {
       }
     }
     assert.equal(method, 'GET');
-    if (u.hostname === 'jade-arena.progamestore.online') {
+    if (u.hostname === `${gameId}.progamestore.online`) {
       assert.equal(init.headers.Authorization, undefined);
       if (p === '/pgs-build-id.txt') return new Response(bad === 'marker' ? failedSha : priorSha);
-      if (p === '/manifest.json') return new Response(bad === 'proof' ? 'different' : proof);
+      if (p === '/manifest.json')
+        return generalized && bad !== 'proof'
+          ? new Response(null, { status: 404 })
+          : new Response(bad === 'proof' ? 'different' : proof);
     }
     if (u.hostname === 'api.cloudflare.com') {
       const route = {
@@ -329,6 +358,7 @@ async function scenario(bad = '') {
         },
         deploy = {
           id: deploymentId,
+          created_on: createdOn,
           strategy: 'percentage',
           versions: [{ version_id: versionId, percentage: 100 }],
         };
@@ -338,6 +368,12 @@ async function scenario(bad = '') {
         return Response.json({ success: true, result: route });
       if (p.endsWith('/deployments')) {
         let list = u.searchParams.get('page') === '2' ? [] : [deploy];
+        if (generalized && list.length)
+          list.push({
+            ...deploy,
+            id: olderDeployment,
+            created_on: bad === 'history-time-drift' ? start : olderCreated,
+          });
         if (bad === 'more-deployments' && u.searchParams.get('page') === '1')
           list = [deploy, { ...deploy, id: attemptId }];
         return Response.json({ success: true, result: { deployments: list } });
@@ -369,7 +405,15 @@ async function scenario(bad = '') {
                 ? bad === 'extra-version'
                   ? [{ id: attemptId }]
                   : []
-                : [{ id: versionId }],
+                : generalized
+                  ? [
+                      { id: versionId, metadata: { created_on: createdOn } },
+                      {
+                        id: bad === 'history-id-drift' ? attemptId : olderVersion,
+                        metadata: { created_on: olderCreated },
+                      },
+                    ]
+                  : [{ id: versionId }],
           },
           ...(bad === 'pagination'
             ? { result_info: { page: 1, total_count: 2, total_pages: 2 } }
@@ -512,4 +556,66 @@ test('confirmation recomputes exact evidence, refuses stale/forged challenge and
     /changed/,
   );
   assert.equal(s.abandonCalls, 1);
+});
+
+test('exact owner-configured Canvas historic recovery verifies full pinned histories and true absent proof', async () => {
+  const s = await scenario('', true);
+  const result = await inspectTrustedRecovery(
+    s.config,
+    s.registry,
+    owner,
+    'canvas-club',
+    s.fetcher,
+    now,
+  );
+  assert.equal(result.status, 'READY_FOR_CONFIRMATION', JSON.stringify(result));
+  assert.equal(result.evidence.baseline.proofSha256, null);
+  assert.equal(result.evidence.baseline.versions.length, 2);
+  assert.equal(s.abandonCalls, 0);
+  await confirmTrustedRecovery(
+    s.config,
+    s.registry,
+    owner,
+    'canvas-club',
+    result.confirmationDigest,
+    true,
+    s.fetcher,
+    now,
+  );
+  assert.equal(s.abandonCalls, 1);
+  for (const bad of [
+    'history-time-drift',
+    'history-id-drift',
+    'more-deployments',
+    'extra-version',
+    'pagination',
+    'proof',
+    'prior-receipt',
+  ]) {
+    const q = await scenario(bad, true);
+    const status = await inspectTrustedRecovery(
+      q.config,
+      q.registry,
+      owner,
+      'canvas-club',
+      q.fetcher,
+      now,
+    );
+    assert.equal(status.status, 'BLOCKED', bad);
+    assert.equal(q.abandonCalls, 0, bad);
+  }
+  const missing = await scenario('missing-history', true);
+  await assert.rejects(
+    inspectTrustedRecovery(
+      missing.config,
+      missing.registry,
+      owner,
+      'canvas-club',
+      missing.fetcher,
+      now,
+    ),
+  );
+  await assert.rejects(
+    inspectTrustedRecovery(s.config, s.registry, owner, 'jade-arena', s.fetcher, now),
+  );
 });

@@ -629,6 +629,16 @@ async function recoveryRegistry(env = { TRUSTED_PUBLISHER_ENABLED: 'false' }, pe
     },
     gate: { source: 'app', updatedAt: new Date().toISOString() },
   };
+  env.TRUSTED_PUBLISHER_RECOVERY = JSON.stringify({
+    gameId: evidence.gameId,
+    failedSha: evidence.failedSha,
+    failedJobWorkflowSha: 'e'.repeat(40),
+    releaseRunId: evidence.releaseRunId,
+    buildRunId: evidence.buildRunId,
+    artifactId: evidence.artifactId,
+    artifactDigest: evidence.artifactDigest,
+    baseline: evidence.baseline,
+  });
   const digest = (e) => `sha256:${createHash('sha256').update(JSON.stringify(e)).digest('hex')}`;
   return { store, db, evidence, digest };
 }
@@ -642,7 +652,7 @@ test('exact Jade unpublished recovery CAS retains immutable audit and forbids ab
   ])
     await assert.rejects(
       store.abandonUnpublishedRelease(changed, digest(changed)),
-      /state changed/,
+      /state changed|Recovery not allowed/,
     );
   await assert.rejects(
     store.abandonUnpublishedRelease(evidence, `sha256:${'0'.repeat(64)}`),
@@ -701,4 +711,16 @@ test('recovery CAS refuses pending version checkpoint, enabled publisher and sta
       0,
     );
   }
+});
+
+test('unpublished recovery CAS cannot abandon a failed successor after historical successful receipt', async () => {
+  const { store, db, evidence, digest } = await recoveryRegistry();
+  db.prepare(
+    'INSERT INTO trusted_release_history(game_id,source_sha,receipt,successor_attempt_id) VALUES(?,?,?,?)',
+  ).run(evidence.gameId, 'b'.repeat(40), '{}', evidence.attemptId);
+  await assert.rejects(
+    store.abandonUnpublishedRelease(evidence, digest(evidence)),
+    /state changed/,
+  );
+  assert.equal((await store.getRelease(evidence.gameId)).phase, 'RECOVERY_REQUIRED');
 });

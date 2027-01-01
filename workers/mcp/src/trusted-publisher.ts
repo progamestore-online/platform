@@ -53,6 +53,7 @@ const binding = z.discriminatedUnion('type', [
     entrypoint: name.optional(),
   }),
   z.strictObject({ name, type: z.literal('assets') }),
+  z.strictObject({ name, type: z.literal('secret_text') }),
 ]);
 const targetSchema = z.strictObject({
   accountId: cfId,

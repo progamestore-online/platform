@@ -84,7 +84,7 @@ export async function extractArtifact(
       name.startsWith('/') ||
       name.includes('\\') ||
       name.split('/').some((part) => !part || part === '.' || part === '..') ||
-      !/\.(js|mjs|cjs|ts|json|html|css|wasm|txt|map|svg|webp|png|jpe?g|gif|ico|avif|woff2?|ttf|otf|glb)$/i.test(
+      !/\.(js|mjs|cjs|ts|json|html|css|wasm|txt|map|svg|webp|png|jpe?g|gif|ico|avif|woff2?|ttf|otf|glb|webmanifest)$/i.test(
         name,
       ) ||
       result.has(name)

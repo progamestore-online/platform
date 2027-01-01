@@ -158,6 +158,18 @@ function scenario(bad = '', previous = null) {
   const deploymentId = previous
     ? '66666666-6666-4666-8666-666666666666'
     : '22222222-2222-4222-8222-222222222222';
+  const secretMode = bad.startsWith('secret-');
+  const oldVersion = '77777777-7777-4777-8777-777777777777',
+    oldDeployment = '88888888-8888-4888-8888-888888888888';
+  const secretBinding = { name: 'COMMUNITY_PUBLISHER_TOKEN', type: 'secret_text' };
+  const effectiveTarget = {
+    ...registration.target,
+    bindings: [...registration.target.bindings, ...(secretMode ? [secretBinding.name] : [])],
+    bindingResources: [
+      ...registration.target.bindingResources,
+      ...(secretMode ? [secretBinding] : []),
+    ],
+  };
   const objects = new Map();
   const config = {
     TRUSTED_PUBLISHER_ENABLED: 'true',
@@ -169,7 +181,7 @@ function scenario(bad = '', previous = null) {
           }
         : bad === 'rotating-blob' || bad === 'pool-lookalike'
           ? { ...registration, allowGitHubArtifactStoragePool: true }
-          : registration,
+          : { ...registration, target: effectiveTarget },
     ]),
     TRUSTED_PUBLISHER_CF_TOKEN: 'synthetic-cf-token',
     GITHUB_APP_ID: '123',
@@ -432,7 +444,7 @@ function scenario(bad = '', previous = null) {
         init.headers.Authorization,
         path.endsWith('/assets/upload') ? 'Bearer session-token' : 'Bearer synthetic-cf-token',
       );
-      const t = registration.target;
+      const t = effectiveTarget;
       if (path.includes('/workers/scripts/'))
         assert.ok(path.includes('/workers/scripts/legacy-registered-worker/'));
       if (path.endsWith('/settings'))
@@ -476,7 +488,17 @@ function scenario(bad = '', previous = null) {
       if (path.endsWith('/versions') && method === 'POST') {
         uploads++;
         const meta = JSON.parse(await init.body.get('metadata').text());
-        assert.deepEqual(meta.bindings, t.bindingResources);
+        assert.deepEqual(
+          meta.bindings,
+          secretMode
+            ? [
+                { name: 'ASSETS', type: 'assets' },
+                { name: secretBinding.name, type: 'inherit', version_id: 'latest' },
+              ]
+            : t.bindingResources,
+        );
+        if (secretMode) assert.equal(u.searchParams.get('bindings_inherit'), 'strict');
+        else assert.equal(u.searchParams.has('bindings_inherit'), false);
         assert.equal(meta.main_module, t.mainModule);
         assert.equal(init.body.get(t.mainModule).type, 'application/javascript+module');
         assert.equal(init.body.get(t.mainModule).name, t.mainModule);
@@ -494,8 +516,56 @@ function scenario(bad = '', previous = null) {
       }
       if (previous && path.endsWith(`/versions/${previous.evidence.versionId}`))
         return Response.json({ success: true, result: { id: previous.evidence.versionId } });
+      if (secretMode && path.endsWith('/versions') && method === 'GET') {
+        assert.equal(u.searchParams.get('deployable'), 'false');
+        return Response.json({
+          success: true,
+          result: {
+            items: [
+              {
+                id:
+                  bad === 'secret-latest-drift'
+                    ? '99999999-9999-4999-8999-999999999999'
+                    : uploads
+                      ? versionId
+                      : oldVersion,
+              },
+            ],
+          },
+        });
+      }
+      if (secretMode && path.endsWith(`/versions/${oldVersion}`))
+        return Response.json({
+          success: true,
+          result: {
+            id: oldVersion,
+            resources: {
+              bindings:
+                bad === 'secret-missing'
+                  ? t.bindingResources.slice(0, 1)
+                  : bad === 'secret-value-field'
+                    ? [t.bindingResources[0], { ...secretBinding, text: 'never accepted' }]
+                    : t.bindingResources,
+            },
+          },
+        });
       if (path.endsWith(`/versions/${versionId}`))
-        return Response.json({ success: true, result: { id: versionId } });
+        return Response.json({
+          success: true,
+          result: {
+            id: versionId,
+            ...(secretMode
+              ? {
+                  resources: {
+                    bindings:
+                      bad === 'secret-upload-missing'
+                        ? t.bindingResources.slice(0, 1)
+                        : t.bindingResources,
+                  },
+                }
+              : {}),
+          },
+        });
       if (path.endsWith('/deployments') && bad === 'propagation' && ++deploymentReads === 1)
         return Response.json({
           success: true,
@@ -515,11 +585,21 @@ function scenario(bad = '', previous = null) {
           result: {
             deployments: [
               {
-                id: previous && !activations ? previous.deploymentId : deploymentId,
+                id:
+                  secretMode && !activations
+                    ? oldDeployment
+                    : previous && !activations
+                      ? previous.deploymentId
+                      : deploymentId,
                 strategy: 'percentage',
                 versions: [
                   {
-                    version_id: previous && !activations ? previous.evidence.versionId : versionId,
+                    version_id:
+                      secretMode && !activations
+                        ? oldVersion
+                        : previous && !activations
+                          ? previous.evidence.versionId
+                          : versionId,
                     percentage: 100,
                   },
                 ],
@@ -861,5 +941,25 @@ test('existing-worker update stops on non-descendant, unverified prior proof, st
     );
     assert.equal(next.activations, 0, bad);
     assert.equal(next.uploads, bad === 'activation-drift' ? 1 : 0, bad);
+  }
+});
+
+test('registered secret uses strict same-name inheritance from verified active latest, no secret values and no drift activation', async () => {
+  for (const bad of [
+    'secret-success',
+    'secret-missing',
+    'secret-value-field',
+    'secret-latest-drift',
+    'secret-upload-missing',
+  ]) {
+    const s = scenario(bad);
+    const response = await handleTrustedPublisher(await request(), s.config, s.registry, s.fetcher);
+    assert.equal(
+      response.status,
+      bad === 'secret-success' ? 200 : 409,
+      bad + JSON.stringify(await response.clone().json()),
+    );
+    assert.equal(s.activations, bad === 'secret-success' ? 1 : 0, bad);
+    assert.equal(s.uploads, ['secret-success', 'secret-upload-missing'].includes(bad) ? 1 : 0, bad);
   }
 });
