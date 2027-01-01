@@ -1,3 +1,47 @@
+import { extractArtifact } from './trusted-artifact.js';
+import { decodeJwt } from 'jose';
+import { verifyTrustedOidc } from './trusted-oidc.js';
+
+/** All values must be obtained from trusted registration, not the token or request. */
+export interface OidcVerifyOptions {
+  audience: string;
+  repository: string;
+  repositoryId: string;
+  ref: string;
+  jobWorkflowRef: string;
+  jobWorkflowSha: string;
+  expectedSha: string;
+}
+
+/** Loaded by the server from trusted registration, never from a release request. */
+export type OidcPolicy = Omit<OidcVerifyOptions, 'expectedSha'>;
+
+export interface OidcClaims {
+  iss: string;
+  aud: string;
+  exp: number;
+  nbf: number;
+  repository: string;
+  repository_id: string;
+  ref: string;
+  job_workflow_ref: string;
+  job_workflow_sha: string;
+  event_name: string;
+  sha: string;
+}
+
+/** Standalone verification only; not connected to deployment. */
+export async function verifyOidcToken(jwt: string, opts: OidcVerifyOptions): Promise<OidcClaims> {
+  if (!opts || !(await verifyTrustedOidc(jwt, {
+    audience: opts.audience, repository: opts.repository, repositoryId: opts.repositoryId,
+    ref: opts.ref, jobWorkflowRef: opts.jobWorkflowRef, jobWorkflowSha: opts.jobWorkflowSha,
+    buildSha: opts.expectedSha,
+  }))) throw new Error('OIDC token or registered policy verification failed');
+  const claims = decodeJwt(jwt);
+  if (claims.aud !== opts.audience) throw new Error('OIDC audience mismatch');
+  return claims as unknown as OidcClaims;
+}
+
 /** Trusted publisher contract. Providers are platform-owned; game builds receive no deploy credential. */
 export interface ReleaseTarget {
   gameId: string;
@@ -11,6 +55,36 @@ export interface ReleaseReceipt {
   deploymentId: string;
   deployedAt: string;
   source: 'automatic';
+}
+export interface ReceiptKV {
+  put(key: string, value: string): Promise<void>;
+  get(key: string): Promise<string | null>;
+}
+export interface DurableReceiptRecord {
+  deploymentId?: string;
+  attemptId?: string;
+  workerName: string;
+  scriptHash: string;
+  routeId: string;
+  timestamp: string;
+  status: 'success' | 'failure';
+  errorMessage?: string;
+}
+export class DurableReceiptStore {
+  private readonly kv: ReceiptKV;
+  constructor(kv: ReceiptKV) { this.kv = kv; }
+  async write(receipt: DurableReceiptRecord): Promise<void> {
+    const key = receipt.status === 'success' && receipt.deploymentId && !receipt.attemptId
+      ? `receipt:${receipt.deploymentId}`
+      : receipt.status === 'failure' && receipt.attemptId && !receipt.deploymentId
+        ? `receipt-attempt:${receipt.attemptId}` : null;
+    if (!key) throw new Error('Receipt identifier required');
+    await this.kv.put(key, JSON.stringify(receipt));
+  }
+  async get(deploymentId: string): Promise<DurableReceiptRecord | null> {
+    const value = await this.kv.get(`receipt:${deploymentId}`);
+    return value === null ? null : JSON.parse(value) as DurableReceiptRecord;
+  }
 }
 export interface ReleaseState extends ReleaseTarget {
   phase: 'CREATED' | 'DEPLOYING' | 'DEPLOYED';
@@ -31,18 +105,122 @@ export interface TrustedReleaseProvider {
   deploy(
     target: ReleaseTarget & { workerName: string; route: string; binding: string },
     sha: string,
-  ): Promise<{ deploymentId: string; sha: string }>;
+  ): Promise<{ deploymentId: string; routeId: string; sha: string; scriptHash: string; deployedAt: string }>;
   verifyLive(target: ReleaseTarget, sha: string): Promise<boolean>;
+}
+
+/** Registered independently of the release request. */
+export interface RegisteredTarget {
+  accountId: string;
+  workerName: string;
+  zoneId: string;
+  routePattern: string;
+  bindings: string[];
+}
+
+/** Standalone experimental helper; not connected to the trusted publisher. */
+export class CloudflareWorkerProvider {
+  private readonly credential: string;
+  private readonly registered: RegisteredTarget;
+  private readonly fetchFn: typeof fetch;
+  constructor(credential: string, registered: RegisteredTarget, fetchFn: typeof fetch = globalThis.fetch) {
+    this.credential = credential;
+    this.registered = { ...registered, bindings: [...registered.bindings] };
+    this.fetchFn = fetchFn;
+  }
+
+  async verifyTarget(target: RegisteredTarget): Promise<{ ok: boolean; error?: string }> {
+    const r = this.registered;
+    const names = (v: string[]) => [...v].sort();
+    if (!r.accountId || !r.workerName || !r.zoneId || !r.routePattern ||
+        !Array.isArray(r.bindings) || !Array.isArray(target.bindings) ||
+        new Set(r.bindings).size !== r.bindings.length ||
+        target.accountId !== r.accountId || target.workerName !== r.workerName ||
+        target.zoneId !== r.zoneId || target.routePattern !== r.routePattern ||
+        JSON.stringify(names(target.bindings)) !== JSON.stringify(names(r.bindings)))
+      return { ok: false, error: 'Registered target mismatch' };
+    return { ok: true };
+  }
+
+  /** Read current script settings and route association before any upload. */
+  async verifyDeployedTarget(): Promise<boolean> {
+    const r = this.registered;
+    try {
+      const get = async (url: string): Promise<any> => {
+        const response = await this.fetchFn(url, { headers: { Authorization: `Bearer ${this.credential}` }, redirect: 'error', signal: AbortSignal.timeout(10_000) });
+        if (!response.ok) throw new Error('Cloudflare preflight failed');
+        const body: any = await response.json();
+        if (body?.success !== true) throw new Error('Cloudflare preflight failed');
+        return body;
+      };
+      const settings = await get(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(r.accountId)}/workers/scripts/${encodeURIComponent(r.workerName)}/settings`);
+      const bindings = settings.result?.bindings;
+      if (!Array.isArray(bindings) || bindings.some((b: any) => typeof b?.name !== 'string') ||
+          JSON.stringify(bindings.map((b: any) => b.name).sort()) !== JSON.stringify([...r.bindings].sort())) return false;
+      const routes = await get(`https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(r.zoneId)}/workers/routes`);
+      if (!Array.isArray(routes.result) || (routes.result_info && routes.result_info.total_pages > 1)) return false;
+      const matching = routes.result.filter((route: any) => route?.pattern === r.routePattern);
+      return matching.length === 1 && matching[0].script === r.workerName;
+    } catch { return false; }
+  }
+
+  async deploy(target: RegisteredTarget, zipBytes: Uint8Array, expectedDigest: string): Promise<{ success: boolean; deployedAt: string; workerName: string; accountId: string; zoneId: string; digest: string; error?: string }> {
+    let digest = '';
+    const base = () => ({ deployedAt: new Date().toISOString(), workerName: target.workerName, accountId: target.accountId, zoneId: this.registered.zoneId, digest });
+    const check = await this.verifyTarget(target);
+    if (!check.ok) return { ...base(), success: false, error: check.error };
+    if (!(await this.verifyDeployedTarget())) return { ...base(), success: false, error: 'Cloudflare target verification failed' };
+    // Binding names alone cannot safely reconstruct resource bindings for upload.
+    if (this.registered.bindings.length) return { ...base(), success: false, error: 'Binding preservation unavailable' };
+    const archive = new Uint8Array(zipBytes).buffer;
+    const files = await extractArtifact(archive, { repo: '', repoId: 0, workflowPath: '' });
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', archive));
+    digest = Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('');
+    if (expectedDigest !== digest && expectedDigest !== `sha256:${digest}`) return { ...base(), success: false, error: 'Artifact digest mismatch' };
+    const mainModule = [...files.keys()].find(k => k.endsWith('.mjs') || k.endsWith('.js'));
+    if (!mainModule) return { ...base(), success: false, error: 'Missing JavaScript module' };
+    // Publication is intentionally disabled until a trusted deployment adapter is implemented.
+    return { ...base(), success: false, error: 'Cloudflare deployment disabled' };
+  }
 }
 const bindings: Record<string, string> = {
   'template-realtime': 'ROOM',
   'template-turn-based': 'GAME',
   'template-3d-persistent': 'WORLD',
 };
+
+/** Read-only Cloudflare preflight. Publication remains disabled until artifact and target policy are wired. */
+export async function inspectCloudflareWorker(
+  gameId: string,
+  accountId: string,
+  token: string,
+  fetcher: typeof fetch = fetch,
+): Promise<boolean> {
+  if (!/^[a-z][a-z0-9-]{0,46}[a-z0-9]$/.test(gameId) ||
+      accountId !== 'c1089bfcc43c1c6c2aa89e584e86f0bc' || !token) return false;
+  const url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/scripts/pro${gameId}`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await fetcher(url, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}` },
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+      });
+      // Never retry client errors, including rate limits; only a transient server error.
+      if (response.ok) return true;
+      if (response.status < 500 || response.status > 599) return false;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
 /** No production provider is wired: the platform must authenticate artifact provenance and isolate credentials. */
 export async function trustedRelease(
   store: ReleaseStore,
   provider: TrustedReleaseProvider,
+  policy: OidcPolicy,
   request: {
     gameId: string;
     ownerId: string;
@@ -50,13 +228,18 @@ export async function trustedRelease(
     workerName: string;
     route: string;
     binding: string;
+    oidcToken: string;
   },
+  receiptStore: DurableReceiptStore,
 ): Promise<ReleaseReceipt> {
+  const claims = await verifyOidcToken(request.oidcToken, { ...policy, expectedSha: request.sha });
   const current = await store.getRelease(request.gameId);
   if (
     !current ||
     current.ownerId !== request.ownerId ||
     current.gameId !== request.gameId ||
+    current.repo !== policy.repository ||
+    String(current.repoId) !== policy.repositoryId ||
     current.repo !== `progamestore-online/${request.gameId}` ||
     !Number.isSafeInteger(current.repoId) ||
     current.repoId <= 0 ||
@@ -80,6 +263,9 @@ export async function trustedRelease(
   if (artifact.sha !== request.sha) throw new Error('Artifact SHA mismatch');
   if (!(await store.beginRelease(request.gameId, request.ownerId, request.sha)))
     throw new Error('Release already in progress');
+  let receipt: ReleaseReceipt;
+  let routeId = '';
+  let scriptHash = '';
   try {
     const deployed = await provider.deploy(
       { ...target, workerName: request.workerName, route: request.route, binding: request.binding },
@@ -87,21 +273,32 @@ export async function trustedRelease(
     );
     if (
       deployed.sha !== request.sha ||
-      !deployed.deploymentId ||
+      !deployed.deploymentId || !/^[a-f0-9]{64}$/.test(deployed.scriptHash) ||
+      !deployed.deployedAt || !Number.isFinite(Date.parse(deployed.deployedAt)) ||
       !(await provider.verifyLive(target, request.sha))
     )
       throw new Error('Deployment verification failed');
-    const receipt: ReleaseReceipt = {
-      sha: request.sha,
+    routeId = deployed.routeId;
+    scriptHash = deployed.scriptHash;
+    receipt = {
+      sha: claims.sha,
       deploymentId: deployed.deploymentId,
-      deployedAt: new Date().toISOString(),
+      deployedAt: deployed.deployedAt,
       source: 'automatic',
     };
-    await store.finishRelease(request.gameId, request.sha, receipt);
-    return receipt;
-  } catch {
-    // Do not persist provider errors, which could contain sensitive information.
-    await store.failRelease(request.gameId, request.sha);
-    throw new Error('Trusted deployment failed');
+  } catch (error) {
+    // Failure identifiers refer to attempts, not Cloudflare deployment IDs.
+    try {
+      await receiptStore.write({ attemptId: crypto.randomUUID(),
+        workerName: request.workerName, scriptHash: '', routeId: '',
+        timestamp: new Date().toISOString(), status: 'failure', errorMessage: 'Trusted deployment failed' });
+    } finally {
+      await store.failRelease(request.gameId, request.sha);
+    }
+    throw error;
   }
+  await receiptStore.write({ deploymentId: receipt.deploymentId, workerName: request.workerName,
+    scriptHash, routeId, timestamp: receipt.deployedAt, status: 'success' });
+  await store.finishRelease(request.gameId, request.sha, receipt);
+  return receipt;
 }
