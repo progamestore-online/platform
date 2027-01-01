@@ -24,7 +24,9 @@ def copy_tables(source: sqlite3.Connection, target: sqlite3.Connection, output: 
     statements = []
     counts = {}
     for (table,) in tables:
-        columns = [row[1] for row in target.execute(f'PRAGMA table_info("{table}")')]
+        schema = target.execute(f'PRAGMA table_info("{table}")').fetchall()
+        columns = [row[1] for row in schema]
+        primary_key = [index for index, row in enumerate(schema) if row[5]]
         quoted_columns = ", ".join(f'"{column}"' for column in columns)
         # Source qualification makes a missing column fail explicitly.
         source_columns = ", ".join(f'src."{column}"' for column in columns)
@@ -34,13 +36,27 @@ def copy_tables(source: sqlite3.Connection, target: sqlite3.Connection, output: 
         for row in rows:
             placeholders = ", ".join("?" for _ in row)
             target.execute(f"{insert}({placeholders})", row)
-            literals = [
-                "CAST(X'" + value.encode().hex() + "' AS TEXT)"
-                if isinstance(value, str) and "\0" in value
-                else str(target.execute("SELECT quote(?)", (value,)).fetchone()[0])
-                for value in row
+            literals = [sql_literal(target, value) for value in row]
+            large_text = [
+                index for index, literal in enumerate(literals) if len(literal.encode()) > 8192
             ]
+            for index in large_text:
+                if index in primary_key or not isinstance(row[index], str):
+                    raise ValueError(f"Unsupported large value in {table}.{columns[index]}")
+                literals[index] = "''"
             statements.append(f"{insert}({', '.join(literals)});")
+            if large_text:
+                match = " AND ".join(
+                    f'"{columns[index]}" = {literals[index]}' for index in primary_key
+                )
+                for index in large_text:
+                    column = f'"{columns[index]}"'
+                    value = row[index]
+                    for offset in range(0, len(value), 8192):
+                        part = sql_literal(target, value[offset:offset + 8192])
+                        statements.append(
+                            f'UPDATE "{table}" SET {column} = {column} || {part} WHERE {match};'
+                        )
             count += 1
         counts[table] = count
     if target.execute("PRAGMA foreign_key_check").fetchone():
@@ -49,6 +65,12 @@ def copy_tables(source: sqlite3.Connection, target: sqlite3.Connection, output: 
     with os.fdopen(descriptor, "w", encoding="utf-8") as sql:
         sql.write("\n".join(statements) + "\n")
     return counts
+
+
+def sql_literal(db: sqlite3.Connection, value) -> str:
+    if isinstance(value, str) and "\0" in value:
+        return "CAST(X'" + value.encode().hex() + "' AS TEXT)"
+    return str(db.execute("SELECT quote(?)", (value,)).fetchone()[0])
 
 
 if __name__ == "__main__":
