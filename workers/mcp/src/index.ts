@@ -4,7 +4,22 @@ import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { McpAgent } from 'agents/mcp';
 import { z } from 'zod';
+import {
+  assetCataloguePath,
+  assetListInput,
+  assetPilotOptions,
+  assetPinInput,
+  confirmAssetInput,
+  confirmRetireAssetInput,
+  handleAssetCatalogue,
+  prepareAssetInput,
+  prepareRetireAssetInput,
+  privateAssetPilot,
+  publicAssetGet,
+  publicAssetList,
+} from './asset-catalogue-pilot.js';
 import authHandler, { refuseRevokedGrant } from './auth-handler.js';
+
 import {
   type CommunityOptions,
   communityPath,
@@ -173,6 +188,106 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
         await whoami(this.env.AUTH, this.props.token, this.props.sub, this.env.MCP_CREATOR_IDS)
       ).id;
     };
+    // Disabled by default; register stable tools without enabling a grant.
+    // Every private call resolves the live authenticated subject; the tool
+    // request cannot provide a subject or another game's identity.
+    const catalogue = () => assetPilotOptions(this.env);
+    const assetWrite = { readOnlyHint: false, destructiveHint: false, openWorldHint: true };
+    this.server.registerTool(
+      'shared_assets_list',
+      {
+        description: 'List active shared asset summaries when the reviewed pilot is enabled.',
+        inputSchema: assetListInput.shape,
+        annotations,
+      },
+      async (input) => result(() => publicAssetList(catalogue(), input)),
+    );
+    this.server.registerTool(
+      'shared_asset_get',
+      {
+        description:
+          'Read one exact immutable public asset revision; retired pins remain resolvable.',
+        inputSchema: assetPinInput.shape,
+        annotations,
+      },
+      async (input) => result(() => publicAssetGet(catalogue(), input)),
+    );
+    this.server.registerTool(
+      'shared_asset_my_list',
+      {
+        description: 'List your own shared assets, including retired versions of the catalogue.',
+        inputSchema: { before: assetListInput.shape.before },
+        annotations,
+      },
+      async (input) =>
+        result(async () => privateAssetPilot(catalogue(), await identity(), 'mine', input)),
+    );
+    this.server.registerTool(
+      'shared_asset_prepare_publish',
+      {
+        description:
+          'Prepare an original shared asset. New assets receive a private five-minute server reservation. Does not publish.',
+        inputSchema: prepareAssetInput.shape,
+        annotations: assetWrite,
+      },
+      async (input) =>
+        result(async () => {
+          const user = await identity();
+          return privateAssetPilot(catalogue(), user, 'preparePublish', input, (work) =>
+            audited(registry, user, 'shared_asset_prepare_publish', work, {
+              gameId: 'venue-studio',
+            }),
+          );
+        }),
+    );
+    this.server.registerTool(
+      'shared_asset_confirm_publish',
+      {
+        description:
+          'Publish only the exact reviewed prepared candidate with explicit owner confirmation and permission to reuse.',
+        inputSchema: confirmAssetInput.shape,
+        annotations: assetWrite,
+      },
+      async (input) =>
+        result(async () => {
+          const user = await identity();
+          return privateAssetPilot(catalogue(), user, 'confirmPublish', input, (work) =>
+            audited(registry, user, 'shared_asset_confirm_publish', work, {
+              gameId: 'venue-studio',
+            }),
+          );
+        }),
+    );
+    this.server.registerTool(
+      'shared_asset_prepare_retire',
+      {
+        description: 'Preview retirement of your asset; prior exact public pins remain available.',
+        inputSchema: prepareRetireAssetInput.shape,
+        annotations,
+      },
+      async (input) =>
+        result(async () =>
+          privateAssetPilot(catalogue(), await identity(), 'prepareRetire', input),
+        ),
+    );
+    this.server.registerTool(
+      'shared_asset_confirm_retire',
+      {
+        description:
+          'Confirm retirement only at the exact prepared revision and digest; no historical asset deletion.',
+        inputSchema: confirmRetireAssetInput.shape,
+        annotations: assetWrite,
+      },
+      async (input) =>
+        result(async () => {
+          const user = await identity();
+          return privateAssetPilot(catalogue(), user, 'confirmRetire', input, (work) =>
+            audited(registry, user, 'shared_asset_confirm_retire', work, {
+              gameId: 'venue-studio',
+            }),
+          );
+        }),
+    );
     this.server.registerTool(
       'design_read',
       {
@@ -562,6 +677,9 @@ export class InfluencaCommunity extends WorkerEntrypoint<Env> {
 const communityFetch = withRateLimits<Env>(
   withBoundedBody<Env>((request, env) => handleCommunity(request, communityOptions(env))),
 );
+const assetCatalogueFetch = withRateLimits<Env>(
+  withBoundedBody<Env>((request, env) => handleAssetCatalogue(request, assetPilotOptions(env))),
+);
 
 const mcpFetch = withOriginPolicy<Env>(
   withRateLimits<Env>(
@@ -578,10 +696,13 @@ const mcpFetch = withOriginPolicy<Env>(
 
 export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
-    return (new URL(request.url).pathname === communityPath ? communityFetch : mcpFetch)(
-      request,
-      env,
-      ctx,
-    );
+    const path = new URL(request.url).pathname;
+    return (
+      path === communityPath
+        ? communityFetch
+        : path === assetCataloguePath
+          ? assetCatalogueFetch
+          : mcpFetch
+    )(request, env, ctx);
   },
 };

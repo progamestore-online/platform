@@ -17,6 +17,7 @@ export interface Env extends GuardEnv, GitHubCredentialEnv, TrustedRegistrationC
   GAME_REGISTRY: DurableObjectNamespace<GameRegistry>;
   COMMUNITY_FEED: DurableObjectNamespace<CommunityFeed>;
   COMMUNITY_WRITERS?: string;
+  ASSET_CATALOGUE_PILOT_ENABLED?: string;
   MCP_READ_ONLY?: string;
   MCP_CREATOR_IDS?: string;
   TRUSTED_PUBLISHER_ENABLED?: string;

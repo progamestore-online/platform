@@ -1,6 +1,8 @@
 import { DurableObject } from 'cloudflare:workers';
+import { AssetCatalogue } from './asset-catalogue.js';
 import type { CommunityPost, CommunityStorage, ShareInput } from './community.js';
 import { publicCommunityUrl } from './community-route.js';
+import type { Env } from './tools/registration.js';
 
 const pageSize = 24;
 
@@ -49,6 +51,45 @@ export class CommunityFeed extends DurableObject implements CommunityStorage {
     );
     CREATE INDEX IF NOT EXISTS community_game ON community_posts (removed, game, id);
     CREATE INDEX IF NOT EXISTS community_topic ON community_posts (removed, topic, id);`);
+  }
+
+  // Dedicated logical object in the existing namespace, never posts
+  // storage. No public RPC chooses this object or a subject.
+  private assets(subject?: string) {
+    const bindings = this.env as unknown as Partial<Env>;
+    const namespace = bindings.COMMUNITY_FEED;
+    if (
+      bindings.ASSET_CATALOGUE_PILOT_ENABLED !== '1' ||
+      !namespace ||
+      !this.ctx.id?.equals(namespace.idFromName('assets-v1'))
+    )
+      throw new Error('Asset catalogue object unavailable');
+    return new AssetCatalogue(
+      this.ctx.storage,
+      subject === undefined ? undefined : async () => subject,
+    );
+  }
+
+  assetCatalogueList(input: unknown) {
+    return this.assets().list(input);
+  }
+  assetCatalogueGet(input: unknown) {
+    return this.assets().get(input);
+  }
+  assetCatalogueMine(verifiedSubject: string, input: unknown) {
+    return this.assets(verifiedSubject).listMine(input);
+  }
+  assetCataloguePreparePublish(verifiedSubject: string, input: unknown) {
+    return this.assets(verifiedSubject).preparePublish(input);
+  }
+  assetCatalogueConfirmPublish(verifiedSubject: string, input: unknown) {
+    return this.assets(verifiedSubject).confirmPublish(input);
+  }
+  assetCataloguePrepareRetire(verifiedSubject: string, input: unknown) {
+    return this.assets(verifiedSubject).prepareRetire(input);
+  }
+  assetCatalogueConfirmRetire(verifiedSubject: string, input: unknown) {
+    return this.assets(verifiedSubject).confirmRetire(input);
   }
 
   async list({
