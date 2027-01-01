@@ -6,7 +6,11 @@ import { firstAssetEntriesSchema, firstAssetManifest } from './first-asset-proof
 import { assertVacantTarget, verifyInitialBuild } from './first-provision-broker.js';
 import type { PendingProvisionLedger } from './pending-provision.js';
 import { trustedBuildJobName, trustedBuildRequiredSteps } from './trusted-build-scaffold.js';
-import { loadRegistrations, type PublisherConfig, type Registration } from './trusted-publisher.js';
+import {
+  loadRegistrations,
+  type Registration,
+  type TrustedRegistrationConfig,
+} from './trusted-publisher.js';
 import type { ReleaseReceipt } from './trusted-release.js';
 
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
@@ -72,7 +76,7 @@ const authoritySchema = z.strictObject({
   allowGitHubArtifactStoragePool: z.literal(true),
 });
 interface Authority {
-  staticConfig(): Pick<PublisherConfig, 'TRUSTED_PUBLISHER_REGISTRATIONS'>;
+  staticConfig(): TrustedRegistrationConfig;
   operatorConfig(gameId: string): unknown;
   gameScopedAppReadToken(gameId: string): Promise<string | null>;
 }

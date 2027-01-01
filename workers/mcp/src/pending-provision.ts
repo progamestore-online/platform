@@ -2,7 +2,7 @@
 // Future callers must obtain evidence from independently authenticated API readbacks,
 // never from a game repository's claimed metadata or user-supplied MCP arguments.
 import { z } from 'zod';
-import { loadRegistrations, type PublisherConfig } from './trusted-publisher.js';
+import { loadRegistrations, type TrustedRegistrationConfig } from './trusted-publisher.js';
 
 const sha = z.string().regex(/^[0-9a-f]{40}$/);
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -184,7 +184,7 @@ interface Admission {
   operatorPolicy(game: string, template: Policy['template']): unknown;
   registry(policy: Policy, repoId?: number): boolean;
   // Read only the operator's genuine static registration config (no tokens).
-  staticConfig(): Pick<PublisherConfig, 'TRUSTED_PUBLISHER_REGISTRATIONS'>;
+  staticConfig(): TrustedRegistrationConfig;
 }
 
 function verifyEvidence(current: State, input: unknown): Evidence {

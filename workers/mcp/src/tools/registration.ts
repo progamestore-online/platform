@@ -5,8 +5,9 @@ import type { CommunityFeed } from '../community-feed.js';
 import type { GameRegistry } from '../game-registry.js';
 import type { GitHubCredentialEnv } from '../github-app.js';
 import type { GuardEnv } from '../guards.js';
+import type { TrustedRegistrationConfig } from '../trusted-publisher.js';
 import type { CreativeBinding } from './creative-assets.js';
-export interface Env extends GuardEnv, GitHubCredentialEnv {
+export interface Env extends GuardEnv, GitHubCredentialEnv, TrustedRegistrationConfig {
   AUTH_BASE: string;
   AUTH: Fetcher;
   INFLUENCA_CREATIVE?: CreativeBinding;
@@ -19,7 +20,6 @@ export interface Env extends GuardEnv, GitHubCredentialEnv {
   MCP_READ_ONLY?: string;
   MCP_CREATOR_IDS?: string;
   TRUSTED_PUBLISHER_ENABLED?: string;
-  TRUSTED_PUBLISHER_REGISTRATIONS?: string;
   TRUSTED_PUBLISHER_CF_TOKEN?: string;
   TRUSTED_PUBLISHER_ARTIFACTS?: R2Bucket;
   TRUSTED_PUBLISHER_RECOVERY?: string;

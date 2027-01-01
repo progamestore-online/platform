@@ -445,3 +445,30 @@ test('operator policy or registration changes after preview invalidate confirmat
   await assert.rejects(y.confirm(p), /registration/);
   assert.deepEqual(y.counts(), [0, 0, 0, 0, 0]);
 });
+
+test('owner adoption can read and confirm exact reviewed second-shard target; malformed later shard blocks', async () => {
+  const x = await scenario();
+  const other = {
+    ...registration,
+    gameId: 'other-game',
+    repoId: 999,
+    target: {
+      ...target,
+      workerName: 'proother',
+      routePattern: 'other-game.progamestore.online/*',
+      routeId: '9'.repeat(32),
+      bindings: ['ASSETS'],
+      bindingResources: [{ name: 'ASSETS', type: 'assets' }],
+    },
+  };
+  x.config.TRUSTED_PUBLISHER_REGISTRATIONS_2 = x.config.TRUSTED_PUBLISHER_REGISTRATIONS;
+  x.config.TRUSTED_PUBLISHER_REGISTRATIONS = JSON.stringify([other]);
+  const read = await x.read();
+  assert.equal(read.status, 'READY_FOR_CONFIRMATION');
+  x.config.TRUSTED_PUBLISHER_REGISTRATIONS_3 = '{';
+  await assert.rejects(x.confirm(read), /registration/);
+  assert.deepEqual(x.counts(), [0, 0, 0, 0, 0]);
+  delete x.config.TRUSTED_PUBLISHER_REGISTRATIONS_3;
+  assert.equal((await x.confirm(read)).status, 'ADOPTED');
+  assert.deepEqual(x.counts(), [1, 1, 0, 1, 1]);
+});

@@ -502,3 +502,37 @@ test('registered skipped or failed run still reports the exact public marker but
     globalThis.fetch = original;
   }
 });
+
+test('trusted deploy status recognizes second-shard registration and never falls back on malformed later shard', async () => {
+  const original = globalThis.fetch,
+    s = trustedScenario();
+  const other = {
+    ...registration,
+    gameId: 'other-game',
+    repoId: 999,
+    target: {
+      ...registration.target,
+      workerName: 'proother',
+      routePattern: 'other-game.progamestore.online/*',
+      routeId: '9'.repeat(32),
+    },
+  };
+  const config = {
+    TRUSTED_PUBLISHER_REGISTRATIONS: JSON.stringify([other]),
+    TRUSTED_PUBLISHER_REGISTRATIONS_2: trustedConfig.TRUSTED_PUBLISHER_REGISTRATIONS,
+  };
+  globalThis.fetch = s.github;
+  try {
+    const status = await deployStatus(s.registry, 'owned', 'token', s.fetcher, config);
+    assert.equal(status.live, 'yes');
+    assert.equal(status.verifiedAutomaticReceipt, true);
+    const blocked = await deployStatus(s.registry, 'owned', 'token', s.fetcher, {
+      ...config,
+      TRUSTED_PUBLISHER_REGISTRATIONS_3: '{',
+    });
+    assert.equal(blocked.live, 'unknown');
+    assert.equal(s.legacyReads, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

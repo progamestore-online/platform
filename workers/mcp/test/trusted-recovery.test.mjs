@@ -619,3 +619,34 @@ test('exact owner-configured Canvas historic recovery verifies full pinned histo
     inspectTrustedRecovery(s.config, s.registry, owner, 'jade-arena', s.fetcher, now),
   );
 });
+
+test('recovery inspects exact reviewed second-shard target but never partially reads malformed later shard', async () => {
+  const s = await scenario();
+  const registration = JSON.parse(s.config.TRUSTED_PUBLISHER_REGISTRATIONS)[0];
+  const other = {
+    ...registration,
+    gameId: 'other-game',
+    repoId: 999,
+    target: {
+      ...registration.target,
+      workerName: 'proother',
+      routePattern: 'other-game.progamestore.online/*',
+      routeId: '9'.repeat(32),
+      bindings: ['ASSETS'],
+      bindingResources: [{ name: 'ASSETS', type: 'assets' }],
+    },
+  };
+  s.config.TRUSTED_PUBLISHER_REGISTRATIONS_2 = s.config.TRUSTED_PUBLISHER_REGISTRATIONS;
+  s.config.TRUSTED_PUBLISHER_REGISTRATIONS = JSON.stringify([other]);
+  assert.equal(
+    (await inspectTrustedRecovery(s.config, s.registry, owner, gameId, s.fetcher, now)).status,
+    'READY_FOR_CONFIRMATION',
+  );
+  s.config.TRUSTED_PUBLISHER_REGISTRATIONS_3 = '{';
+  await assert.rejects(
+    inspectTrustedRecovery(s.config, s.registry, owner, gameId, s.fetcher, now),
+    /Game recovery is not configured/,
+  );
+  assert.equal(s.abandonCalls, 0);
+  assert.equal(s.r2Writes, 0);
+});

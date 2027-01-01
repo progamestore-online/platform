@@ -2,13 +2,13 @@ import { releaseFailure, releaseSnapshot } from '../github.js';
 import { requireGameOwner, requireWritePermission } from '../safety.js';
 import {
   loadRegistrations,
-  type PublisherConfig,
   type Registration,
+  type TrustedRegistrationConfig,
 } from '../trusted-publisher.js';
 import type { ReleaseState } from '../trusted-release.js';
 import { gameInfo, type Registry } from './catalog.js';
 
-type StatusConfig = Pick<PublisherConfig, 'TRUSTED_PUBLISHER_REGISTRATIONS'>;
+type StatusConfig = TrustedRegistrationConfig;
 type StatusRegistry = Registry & { getRelease?(id: string): Promise<ReleaseState | null> };
 function exactReceipt(
   state: ReleaseState | null,

@@ -124,10 +124,35 @@ interface PublisherRegistry extends ReleaseStore {
     receipt: ReleaseReceipt,
   ): Promise<void>;
 }
-export interface PublisherConfig extends GitHubCredentialEnv {
+// Cloudflare text/secret bindings have a 5 KiB per-binding limit. The
+// original name remains shard one; explicit numbered shards are consecutive.
+export const registrationBindings = [
+  'TRUSTED_PUBLISHER_REGISTRATIONS',
+  'TRUSTED_PUBLISHER_REGISTRATIONS_2',
+  'TRUSTED_PUBLISHER_REGISTRATIONS_3',
+  'TRUSTED_PUBLISHER_REGISTRATIONS_4',
+  'TRUSTED_PUBLISHER_REGISTRATIONS_5',
+  'TRUSTED_PUBLISHER_REGISTRATIONS_6',
+  'TRUSTED_PUBLISHER_REGISTRATIONS_7',
+  'TRUSTED_PUBLISHER_REGISTRATIONS_8',
+  'TRUSTED_PUBLISHER_REGISTRATIONS_9',
+  'TRUSTED_PUBLISHER_REGISTRATIONS_10',
+  'TRUSTED_PUBLISHER_REGISTRATIONS_11',
+  'TRUSTED_PUBLISHER_REGISTRATIONS_12',
+  'TRUSTED_PUBLISHER_REGISTRATIONS_13',
+  'TRUSTED_PUBLISHER_REGISTRATIONS_14',
+  'TRUSTED_PUBLISHER_REGISTRATIONS_15',
+  'TRUSTED_PUBLISHER_REGISTRATIONS_16',
+] as const;
+export type TrustedRegistrationConfig = Partial<
+  Record<(typeof registrationBindings)[number], string>
+>;
+const maxRegistrationBindingBytes = 5120;
+const maxRegistrations = 100;
+
+export interface PublisherConfig extends GitHubCredentialEnv, TrustedRegistrationConfig {
   TRUSTED_PUBLISHER_ENABLED?: string;
   MCP_READ_ONLY?: string;
-  TRUSTED_PUBLISHER_REGISTRATIONS?: string;
   TRUSTED_PUBLISHER_CF_TOKEN?: string;
   TRUSTED_PUBLISHER_ARTIFACTS?: R2Bucket;
 }
@@ -138,24 +163,59 @@ const json = (status: number, body: unknown) =>
   });
 
 /** Registration is platform-operator configuration, not a repo file or HTTP request field. */
-export function loadRegistrations(
-  config: Pick<PublisherConfig, 'TRUSTED_PUBLISHER_REGISTRATIONS'>,
-): Registration[] | null {
+export function loadRegistrations(config: TrustedRegistrationConfig): Registration[] | null {
   try {
-    const raw = config.TRUSTED_PUBLISHER_REGISTRATIONS;
-    if (raw === undefined) return [];
-    if (!raw || raw.length > 65536) return null;
-    const registrations = z.array(registrationSchema).min(1).max(100).parse(JSON.parse(raw));
+    const recognized = new Set<string>(registrationBindings);
+    if (
+      Object.keys(config).some(
+        (name) => name.startsWith('TRUSTED_PUBLISHER_REGISTRATIONS_') && !recognized.has(name),
+      )
+    )
+      return null;
+    const registrations: Registration[] = [];
+    let missing = false;
+    for (const name of registrationBindings) {
+      const raw = config[name];
+      if (raw === undefined) {
+        missing = true;
+        continue;
+      }
+      // A missing base/intermediate shard must never silently hide a
+      // registration or authorize legacy fallback. Count UTF-8 bytes.
+      if (
+        missing ||
+        typeof raw !== 'string' ||
+        !raw ||
+        new TextEncoder().encode(raw).byteLength > maxRegistrationBindingBytes
+      )
+        return null;
+      registrations.push(
+        ...z.array(registrationSchema).min(1).max(maxRegistrations).parse(JSON.parse(raw)),
+      );
+      if (registrations.length > maxRegistrations) return null;
+    }
     const ids = new Set<string>(),
+      repoIds = new Set<number>(),
       routes = new Set<string>(),
-      workers = new Set<string>();
+      routeIds = new Set<string>(),
+      workers = new Set<string>(),
+      localNamespaces = new Set<string>();
     for (const entry of registrations) {
       const t = entry.target;
       const workerKey = `${t.accountId}/${t.workerName}`;
+      const routeKey = `${t.zoneId}/${t.routeId}`;
+      const namespaceKeys = t.bindingResources.flatMap((b) =>
+        b.type === 'durable_object_namespace' && b.script_name === t.workerName
+          ? [`${t.accountId}/${b.namespace_id}`]
+          : [],
+      );
       if (
         ids.has(entry.gameId) ||
+        repoIds.has(entry.repoId) ||
         routes.has(t.routePattern) ||
+        routeIds.has(routeKey) ||
         workers.has(workerKey) ||
+        namespaceKeys.some((key) => localNamespaces.has(key)) ||
         t.routePattern !== `${entry.gameId}.progamestore.online/*` ||
         entry.releaseWorkflowPath === entry.buildWorkflowPath ||
         !entry.jobWorkflowRef.endsWith(`@${entry.jobWorkflowSha}`) ||
@@ -163,8 +223,11 @@ export function loadRegistrations(
       )
         return null;
       ids.add(entry.gameId);
+      repoIds.add(entry.repoId);
       routes.add(t.routePattern);
+      routeIds.add(routeKey);
       workers.add(workerKey);
+      for (const key of namespaceKeys) localNamespaces.add(key);
     }
     return registrations;
   } catch {

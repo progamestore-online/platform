@@ -7,7 +7,11 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 register(
   `data:text/javascript,${encodeURIComponent(`export async function resolve(s,c,n){return s.startsWith('.') && s.endsWith('.js') && c.parentURL?.includes('/src/') ? n(s.slice(0,-3)+'.ts',c) : n(s,c)}`)}`,
 );
-const { handleTrustedPublisher: routeHandler } = await import('../src/trusted-publisher.ts');
+const {
+  handleTrustedPublisher: routeHandler,
+  loadRegistrations,
+  registrationBindings,
+} = await import('../src/trusted-publisher.ts');
 const handleTrustedPublisher = (...args) =>
   routeHandler(...args, { maxWaitMs: 120, initialDelayMs: 2 });
 const key = await generateKeyPair('RS256', { extractable: true });
@@ -962,4 +966,159 @@ test('registered secret uses strict same-name inheritance from verified active l
     assert.equal(s.activations, bad === 'secret-success' ? 1 : 0, bad);
     assert.equal(s.uploads, ['secret-success', 'secret-upload-missing'].includes(bad) ? 1 : 0, bad);
   }
+});
+
+function distinctRegistration(index) {
+  const gameId = `other-game-${index}`;
+  return {
+    ...registration,
+    gameId,
+    repoId: 1000 + index,
+    target: {
+      ...registration.target,
+      workerName: `pro${gameId}`,
+      routePattern: `${gameId}.progamestore.online/*`,
+      routeId: index.toString(16).padStart(32, '0'),
+    },
+  };
+}
+
+test('legacy registration remains exact and numbered shards preserve deterministic order', () => {
+  const base = JSON.stringify([registration, distinctRegistration(1)]);
+  const config = {
+    TRUSTED_PUBLISHER_REGISTRATIONS_3: JSON.stringify([distinctRegistration(3)]),
+    TRUSTED_PUBLISHER_REGISTRATIONS: base,
+    TRUSTED_PUBLISHER_REGISTRATIONS_2: JSON.stringify([distinctRegistration(2)]),
+  };
+  assert.deepEqual(loadRegistrations({ TRUSTED_PUBLISHER_REGISTRATIONS: base }), [
+    registration,
+    distinctRegistration(1),
+  ]);
+  assert.deepEqual(loadRegistrations(config), [
+    registration,
+    distinctRegistration(1),
+    distinctRegistration(2),
+    distinctRegistration(3),
+  ]);
+  assert.deepEqual(loadRegistrations({}), []);
+  const max = {};
+  for (const [i, name] of registrationBindings.entries())
+    max[name] = JSON.stringify([distinctRegistration(i + 10)]);
+  assert.equal(loadRegistrations(max).length, 16);
+});
+
+test('registration shards fail closed on missing base/gaps, unknown names, malformed, empty or wrong shape', () => {
+  const base = JSON.stringify([registration]),
+    other = JSON.stringify([distinctRegistration(1)]);
+  for (const config of [
+    { TRUSTED_PUBLISHER_REGISTRATIONS_2: other },
+    { TRUSTED_PUBLISHER_REGISTRATIONS: base, TRUSTED_PUBLISHER_REGISTRATIONS_3: other },
+    { TRUSTED_PUBLISHER_REGISTRATIONS: base, TRUSTED_PUBLISHER_REGISTRATIONS_17: other },
+    { TRUSTED_PUBLISHER_REGISTRATIONS: base, TRUSTED_PUBLISHER_REGISTRATIONS_02: other },
+    { TRUSTED_PUBLISHER_REGISTRATIONS: base, TRUSTED_PUBLISHER_REGISTRATIONS_2: '' },
+    { TRUSTED_PUBLISHER_REGISTRATIONS: base, TRUSTED_PUBLISHER_REGISTRATIONS_2: '{' },
+    { TRUSTED_PUBLISHER_REGISTRATIONS: base, TRUSTED_PUBLISHER_REGISTRATIONS_2: '[]' },
+    {
+      TRUSTED_PUBLISHER_REGISTRATIONS: base,
+      TRUSTED_PUBLISHER_REGISTRATIONS_2: JSON.stringify(registration),
+    },
+    { TRUSTED_PUBLISHER_REGISTRATIONS: base, TRUSTED_PUBLISHER_REGISTRATIONS_2: 42 },
+  ])
+    assert.equal(loadRegistrations(config), null);
+});
+
+test('each binding accepts exactly 5120 UTF-8 bytes and rejects every oversized shard', () => {
+  const base = JSON.stringify([registration]),
+    next = JSON.stringify([{ ...distinctRegistration(1), buildJobName: '测'.repeat(100) }]);
+  const edge = next + ' '.repeat(5120 - Buffer.byteLength(next));
+  assert.equal(Buffer.byteLength(edge), 5120);
+  assert.equal(
+    loadRegistrations({
+      TRUSTED_PUBLISHER_REGISTRATIONS: base,
+      TRUSTED_PUBLISHER_REGISTRATIONS_2: edge,
+    }).length,
+    2,
+  );
+  assert.ok(edge.length < 5120);
+  assert.equal(
+    loadRegistrations({
+      TRUSTED_PUBLISHER_REGISTRATIONS: base,
+      TRUSTED_PUBLISHER_REGISTRATIONS_2: `${edge} `,
+    }),
+    null,
+  );
+  assert.equal(
+    loadRegistrations({
+      TRUSTED_PUBLISHER_REGISTRATIONS: base + ' '.repeat(5121 - Buffer.byteLength(base)),
+    }),
+    null,
+  );
+});
+
+test('duplicate game/repo/worker/route ID and local DO namespace fail across shards', () => {
+  const base = JSON.stringify([registration]),
+    other = distinctRegistration(1);
+  for (const duplicate of [
+    registration,
+    { ...other, repoId: registration.repoId },
+    { ...other, target: { ...other.target, workerName: registration.target.workerName } },
+    { ...other, target: { ...other.target, routeId: registration.target.routeId } },
+    { ...other, target: { ...other.target, routePattern: registration.target.routePattern } },
+  ])
+    assert.equal(
+      loadRegistrations({
+        TRUSTED_PUBLISHER_REGISTRATIONS: base,
+        TRUSTED_PUBLISHER_REGISTRATIONS_2: JSON.stringify([duplicate]),
+      }),
+      null,
+    );
+  const namespaceId = 'a'.repeat(32);
+  function local(r) {
+    return {
+      ...r,
+      target: {
+        ...r.target,
+        bindings: ['ASSETS', 'ROOM'],
+        bindingResources: [
+          ...r.target.bindingResources,
+          {
+            name: 'ROOM',
+            type: 'durable_object_namespace',
+            class_name: 'RoomDO',
+            script_name: r.target.workerName,
+            namespace_id: namespaceId,
+          },
+        ],
+      },
+    };
+  }
+  assert.equal(
+    loadRegistrations({
+      TRUSTED_PUBLISHER_REGISTRATIONS: JSON.stringify([local(registration)]),
+      TRUSTED_PUBLISHER_REGISTRATIONS_2: JSON.stringify([local(other)]),
+    }),
+    null,
+  );
+});
+
+test('real trusted release entrypoint resolves second shard and malformed later shard performs no writes', async () => {
+  const s = scenario();
+  const config = {
+    ...s.config,
+    TRUSTED_PUBLISHER_REGISTRATIONS: JSON.stringify([distinctRegistration(1)]),
+    TRUSTED_PUBLISHER_REGISTRATIONS_2: s.config.TRUSTED_PUBLISHER_REGISTRATIONS,
+  };
+  const result = await handleTrustedPublisher(await request(), config, s.registry, s.fetcher);
+  assert.equal(result.status, 200);
+  assert.equal(s.activations, 1);
+  const denied = scenario();
+  const response = await handleTrustedPublisher(
+    await request(),
+    { ...config, TRUSTED_PUBLISHER_REGISTRATIONS_3: '{' },
+    denied.registry,
+    denied.fetcher,
+  );
+  assert.equal(response.status, 403);
+  assert.equal(denied.calls, 0);
+  assert.equal(denied.activations, 0);
 });
