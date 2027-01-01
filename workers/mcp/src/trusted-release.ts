@@ -1,4 +1,7 @@
 import { decodeJwt } from 'jose';
+import { parseArtifactManifest } from './artifact-manifest.js';
+import type { VerifiedArtifactStore } from './artifact-store.js';
+import { uploadCloudflareAssets } from './cloudflare-assets.js';
 import { createAssetVersionMetadata } from './cloudflare-version-metadata.js';
 import type { ReleaseAcquisitionResult } from './game-registry.js';
 import { extractArtifact } from './trusted-artifact.js';
@@ -394,7 +397,11 @@ export class CloudflareWorkerProvider {
       )
         return false;
       const matching = routes.result.filter((route: any) => route?.pattern === r.routePattern);
-      return matching.length === 1 && matching[0].script === r.workerName;
+      return (
+        matching.length === 1 &&
+        matching[0].script === r.workerName &&
+        (!r.routeId || matching[0].id === r.routeId)
+      );
     } catch {
       return false;
     }
@@ -492,6 +499,132 @@ export class CloudflareWorkerProvider {
     } catch {
       return false;
     }
+  }
+
+  /** Transport for an already authenticated, fenced attempt. Not wired to runtime routes. */
+  async publishVerified(
+    store: VerifiedArtifactStore,
+    attemptId: string,
+    expectedDigest: string,
+    sourceSha: string,
+    changedAsset: { path: string; previousSha256: string | null },
+  ): Promise<{ versionId: string; deploymentId: string; routeId: string }> {
+    const r = this.registered;
+    if (
+      !this.credential ||
+      !/^sha256:[a-f0-9]{64}$/.test(expectedDigest) ||
+      !/^[a-f0-9]{40}$/.test(sourceSha) ||
+      !/^[a-f0-9]{32}$/.test(r.accountId) ||
+      !/^[a-f0-9]{32}$/.test(r.zoneId) ||
+      !/^([a-z][a-z0-9-]{0,46}[a-z0-9])\.progamestore\.online\/\*$/.test(r.routePattern) ||
+      r.workerName !== `pro${r.routePattern.split('.')[0]}` ||
+      !r.routeId ||
+      !changedAsset ||
+      (changedAsset.previousSha256 !== null &&
+        !/^[a-f0-9]{64}$/.test(changedAsset.previousSha256)) ||
+      !(await this.verifyTarget(r)).ok
+    )
+      throw new Error('Invalid verified release');
+    const loaded = await store.load(attemptId, expectedDigest);
+    const files = await extractArtifact(new Uint8Array(loaded.archive).buffer, {
+      repo: '',
+      repoId: 0,
+      workflowPath: '',
+    });
+    const parsed = await parseArtifactManifest(files);
+    const asset = parsed.assets.find((file) => file.path === changedAsset.path);
+    const marker = parsed.assets.find((file) => file.path === 'pgs-build-id.txt');
+    const markerText = marker ? new TextDecoder().decode(marker.bytes) : '';
+    if (
+      !asset ||
+      (markerText !== sourceSha && markerText !== `${sourceSha}\n`) ||
+      asset.sha256 === changedAsset.previousSha256 ||
+      !parsed.modules.some((file) => file.path === r.mainModule)
+    )
+      throw new Error('Missing changed asset or main module');
+    if (!(await this.verifyDeployedTarget()))
+      throw new Error('Cloudflare target verification failed');
+    const completion = await uploadCloudflareAssets(
+      r,
+      this.credential,
+      parsed.assets,
+      this.fetchFn,
+    );
+    const metadata = await this.createAssetMetadata(r, completion);
+    const form = new FormData();
+    form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
+    for (const file of parsed.modules) {
+      form.append(
+        file.path,
+        new Blob([new Uint8Array(file.bytes)], { type: file.contentType }),
+        file.path,
+      );
+    }
+    const base = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(r.accountId)}/workers/scripts/${encodeURIComponent(r.workerName)}`;
+    const post = async (url: string, body: BodyInit, contentType?: string) => {
+      const response = await this.fetchFn(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.credential}`,
+          ...(contentType ? { 'Content-Type': contentType } : {}),
+        },
+        body,
+        redirect: 'error',
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) throw new Error('Cloudflare write failed');
+      const result = (await response.json()) as { success?: unknown; result?: { id?: unknown } };
+      if (
+        result.success !== true ||
+        typeof result.result?.id !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(result.result.id)
+      )
+        throw new Error('Invalid Cloudflare response');
+      return result.result.id;
+    };
+    const versionId = await post(`${base}/versions`, form);
+    const deploymentId = await post(
+      `${base}/deployments`,
+      JSON.stringify({
+        strategy: 'percentage',
+        versions: [{ version_id: versionId, percentage: 100 }],
+      }),
+      'application/json',
+    );
+    if (
+      !(await this.verifyCurrentDeployment({
+        versionId,
+        deploymentId,
+        routeId: r.routeId,
+        sha: sourceSha,
+      }))
+    )
+      throw new Error('Deployment verification failed');
+    const host = r.routePattern.slice(0, -2);
+    const response = await this.fetchFn(`https://${host}/${asset.path}`, {
+      headers: { 'Cache-Control': 'no-cache' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok || !response.body) throw new Error('Public asset verification failed');
+    const reader = response.body.getReader();
+    let offset = 0;
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      if (
+        offset + part.value.length > asset.bytes.length ||
+        (part.value as Uint8Array).some(
+          (byte: number, index: number) => byte !== asset.bytes[offset + index],
+        )
+      ) {
+        await reader.cancel();
+        throw new Error('Public asset verification failed');
+      }
+      offset += part.value.length;
+    }
+    if (offset !== asset.bytes.length) throw new Error('Public asset verification failed');
+    return { versionId, deploymentId, routeId: r.routeId };
   }
 
   async deploy(

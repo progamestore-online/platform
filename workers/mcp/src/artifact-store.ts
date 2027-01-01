@@ -10,7 +10,10 @@ export interface AssetManifestEntry {
 export type AssetManifest = AssetManifestEntry[];
 export interface ArtifactStore {
   save(id: string, archive: Uint8Array, manifest: AssetManifest): Promise<void>;
-  load(id: string): Promise<{ archive: Uint8Array; manifest: AssetManifest }>;
+  load(
+    id: string,
+    expectedDigest?: string,
+  ): Promise<{ archive: Uint8Array; manifest: AssetManifest }>;
 }
 export class ArtifactStoreError extends Error {
   readonly code: 'INVALID' | 'MISSING' | 'INTEGRITY' | 'CONFLICT';
@@ -104,7 +107,10 @@ export class VerifiedArtifactStore implements ArtifactStore {
     };
     if (!(await this.backend.create(id, record))) throw new ArtifactStoreError('CONFLICT');
   }
-  async load(id: string): Promise<{ archive: Uint8Array; manifest: AssetManifest }> {
+  async load(
+    id: string,
+    expectedDigest?: string,
+  ): Promise<{ archive: Uint8Array; manifest: AssetManifest }> {
     if (!idPattern.test(id)) throw new ArtifactStoreError('INVALID');
     const record = await this.backend.get(id);
     if (!record) throw new ArtifactStoreError('MISSING');
@@ -121,6 +127,7 @@ export class VerifiedArtifactStore implements ArtifactStore {
       const json = canonical(record.manifest);
       if (
         (await hash(bytes)) !== record.archiveSha256 ||
+        (expectedDigest !== undefined && expectedDigest !== `sha256:${record.archiveSha256}`) ||
         (await hash(new TextEncoder().encode(json))) !== record.manifestSha256
       )
         throw new Error('Digest mismatch');

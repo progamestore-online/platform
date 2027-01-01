@@ -60,6 +60,7 @@ function zip(entries) {
 }
 const entries = [
   ['modules/main.js', 'export default {}'],
+  ['assets/pgs-build-id.txt', `${'c'.repeat(40)}\n`],
   ...[
     'svg',
     'webp',
@@ -96,7 +97,7 @@ test('round trips exact archive and complete typed asset manifest with copies', 
   await store.save('attempt-1', archive, assets);
   const loaded = await store.load('attempt-1');
   assert.deepEqual(loaded.archive, archive);
-  assert.equal(loaded.manifest.length, 14);
+  assert.equal(loaded.manifest.length, 15);
   assert.equal(
     loaded.manifest.find((x) => x.path === 'a.svg').sha256,
     createHash('sha256').update('file-svg').digest('hex'),
@@ -162,4 +163,120 @@ test('registered binding entrypoint, routing and compatibility mismatches fail c
     { ...target, compatibilityFlags: ['nodejs_compat'] },
   ])
     assert.equal((await provider.verifyTarget(changed)).ok, false);
+});
+
+test('verified Cloudflare transport uploads and validates real response identifiers and public content', async () => {
+  const target = {
+    accountId: 'a'.repeat(32),
+    zoneId: 'b'.repeat(32),
+    workerName: 'promy-game',
+    routePattern: 'my-game.progamestore.online/*',
+    routeId: 'route-1',
+    bindings: ['ASSETS'],
+    bindingResources: [{ name: 'ASSETS', type: 'assets' }],
+    mainModule: 'main.js',
+    compatibilityDate: '2025-01-01',
+    compatibilityFlags: [],
+    assetConfig: { html_handling: 'none', not_found_handling: 'none', run_worker_first: false },
+  };
+  const versionId = '11111111-1111-4111-8111-111111111111';
+  const deploymentId = '22222222-2222-4222-8222-222222222222';
+  const sourceSha = 'c'.repeat(40);
+  const digest = `sha256:${createHash('sha256').update(archive).digest('hex')}`;
+  const store = new InMemoryArtifactStore();
+  await store.save('attempt', archive, await manifest());
+  const attempt = async (failure) => {
+    let writes = 0;
+    const fetcher = async (url, init = {}) => {
+      const path = String(url);
+      if (path.endsWith('/settings'))
+        return Response.json({ success: true, result: { bindings: target.bindingResources } });
+      if (path.endsWith('/workers/routes'))
+        return Response.json({
+          success: true,
+          result: [{ id: target.routeId, pattern: target.routePattern, script: target.workerName }],
+        });
+      if (path.endsWith('/workers/routes/route-1'))
+        return Response.json({
+          success: true,
+          result: { id: target.routeId, pattern: target.routePattern, script: target.workerName },
+        });
+      if (path.endsWith('/assets-upload-session')) {
+        writes++;
+        return Response.json({
+          success: true,
+          result: { jwt: failure === 'missing-token' ? '' : 'completion', buckets: [] },
+        });
+      }
+      if (path.endsWith('/versions') && init.method === 'POST') {
+        writes++;
+        const metadata = JSON.parse(await init.body.get('metadata').text());
+        assert.equal(metadata.assets.jwt, 'completion');
+        assert.deepEqual(metadata.bindings, target.bindingResources);
+        assert.equal(await init.body.get('main.js').text(), 'export default {}');
+        if (failure === 'expired-token') return new Response('', { status: 401 });
+        return Response.json({
+          success: true,
+          result: failure === 'missing-version' ? {} : { id: versionId },
+        });
+      }
+      if (path.endsWith('/deployments') && init.method === 'POST') {
+        writes++;
+        assert.deepEqual(JSON.parse(init.body), {
+          strategy: 'percentage',
+          versions: [{ version_id: versionId, percentage: 100 }],
+        });
+        return Response.json({ success: true, result: { id: deploymentId } });
+      }
+      if (path.endsWith(`/versions/${versionId}`))
+        return Response.json({ success: true, result: { id: versionId } });
+      if (path.endsWith('/deployments'))
+        return Response.json({
+          success: true,
+          result: {
+            deployments: [
+              {
+                id: deploymentId,
+                strategy: 'percentage',
+                versions: [
+                  {
+                    version_id: failure === 'wrong-version' ? deploymentId : versionId,
+                    percentage: 100,
+                  },
+                ],
+              },
+            ],
+          },
+        });
+      if (path.endsWith('/pgs-build-id.txt'))
+        return new Response(failure === 'wrong-marker' ? 'd'.repeat(40) : `${sourceSha}\n`);
+      if (path.endsWith('/a.svg'))
+        return new Response(failure === 'wrong-asset' ? 'wrong' : 'file-svg');
+      throw new Error(`Unexpected request ${path}`);
+    };
+    const provider = new CloudflareWorkerProvider('api-token', target, fetcher);
+    const call = () =>
+      provider.publishVerified(
+        store,
+        'attempt',
+        failure === 'wrong-digest' ? `sha256:${'0'.repeat(64)}` : digest,
+        sourceSha,
+        { path: 'a.svg', previousSha256: null },
+      );
+    if (failure) {
+      await assert.rejects(call());
+      if (failure === 'wrong-digest') assert.equal(writes, 0);
+    } else assert.deepEqual(await call(), { versionId, deploymentId, routeId: target.routeId });
+  };
+  await attempt(null);
+  for (const failure of [
+    'wrong-digest',
+    'missing-token',
+    'expired-token',
+    'missing-version',
+    'wrong-version',
+    'wrong-marker',
+    'wrong-asset',
+  ])
+    await attempt(failure);
 });
