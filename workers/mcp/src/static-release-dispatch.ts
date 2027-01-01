@@ -1,7 +1,6 @@
-// Dormant routing/dispatch candidate. NOT imported by index.ts, no new
-// endpoint, binding or origin/authorization change. Future index wiring must
-// remain inside the existing origin/rate/body wrappers and delegate every
-// non-static route to the unchanged legacy dispatcher.
+// Default-disabled static routing/dispatch. Existing origin/rate/body wrappers
+// and all non-static routes remain unchanged. Actual runtime and private
+// provider resources are required separately before activation.
 import { z } from 'zod';
 import {
   type StaticAdmissionIdentity,
@@ -51,10 +50,20 @@ export interface StaticReleaseDispatchEnv {
   STATIC_PUBLISHER_ENABLED?: string;
   MCP_READ_ONLY?: string;
 }
-type Registry = Pick<
-  StaticRegistryLedger,
-  'readRegistration' | 'status' | 'claimVerified' | 'markRecoveryRequired'
->;
+type Registry = {
+  readRegistration(
+    gameId: string,
+  ):
+    | ReturnType<StaticRegistryLedger['readRegistration']>
+    | Promise<ReturnType<StaticRegistryLedger['readRegistration']>>;
+  status(
+    gameId: string,
+  ):
+    | ReturnType<StaticRegistryLedger['status']>
+    | Promise<ReturnType<StaticRegistryLedger['status']>>;
+  claimVerified: StaticRegistryLedger['claimVerified'];
+  markRecoveryRequired(expected: StaticFenceRecord): boolean | Promise<boolean>;
+};
 export interface StaticAcquiredRequest {
   token: string;
   githubReadToken: string;
@@ -359,7 +368,7 @@ export async function dispatchStaticRelease(
   }
   let reg: StaticArtifactRegistration | null;
   try {
-    reg = services.registry.readRegistration(body.gameId);
+    reg = await services.registry.readRegistration(body.gameId);
   } catch {
     return response(403, { error: 'Static registration rejected' });
   }
@@ -368,7 +377,7 @@ export async function dispatchStaticRelease(
   try {
     const { signed, readToken, read } = await authenticate(token, reg, body, services);
     await services.assertEligibleOrigin(reg);
-    const status = services.registry.status(body.gameId);
+    const status = await services.registry.status(body.gameId);
     if (status.status === 'NOT_REGISTERED')
       return response(403, { error: 'Static registration rejected' });
     if (status.status === 'RECOVERY_REQUIRED' || status.status === 'IN_FLIGHT')
@@ -416,7 +425,7 @@ export async function dispatchStaticRelease(
     await services.runAcquired({ token, githubReadToken: readToken, identity, record: acquired });
     // A returned callback, success flag or claimed receipt is never enough.
     // Verify durable receipt and independent live observation again.
-    const finished = services.registry.status(body.gameId);
+    const finished = await services.registry.status(body.gameId);
     if (finished.status !== 'DEPLOYED_CANDIDATE' || !matches(finished.receipt, body))
       throw Error('Static release receipt absent');
     await services.assertEligibleOrigin(reg);
@@ -425,7 +434,7 @@ export async function dispatchStaticRelease(
   } catch {
     if (acquired) {
       try {
-        services.registry.markRecoveryRequired(acquired);
+        await services.registry.markRecoveryRequired(acquired);
       } catch {
         /* preserve original exact fence; no blind retry */
       }

@@ -38,6 +38,7 @@ import { confirmLegacyAdoption, inspectLegacyAdoption } from './legacy-adoption.
 import { MCP_ACCESS_TOKEN_TTL_SECONDS } from './oauth-config.js';
 import { publicInventory } from './public-inventory.js';
 import { requireCreator, requireGameOwner, requireWritePermission } from './safety.js';
+import { wireStaticRelease } from './static-release-wiring.js';
 import { audited } from './tools/audit.js';
 import { gameInfo, listGames, templates } from './tools/catalog.js';
 import { createGame } from './tools/create-game.js';
@@ -684,12 +685,16 @@ const assetCatalogueFetch = withRateLimits<Env>(
 const mcpFetch = withOriginPolicy<Env>(
   withRateLimits<Env>(
     withBoundedBody<Env>((request, env, ctx) =>
-      new URL(request.url).pathname === '/release' ||
-      new URL(request.url).pathname === '/release/status'
-        ? handleTrustedPublisher(request, env, env.GAME_REGISTRY.getByName('games'))
-        : new URL(request.url).pathname === '/v1/published-games'
-          ? publicInventory(request, env.GAME_REGISTRY.get(env.GAME_REGISTRY.idFromName('games')))
-          : provider.fetch(request, env, ctx),
+      // No runtime is configured: exact enabled static paths fail closed until
+      // reviewed actual private R2/origin/live readback/bounded runner wiring.
+      wireStaticRelease(request, env, (legacy) =>
+        new URL(legacy.url).pathname === '/release' ||
+        new URL(legacy.url).pathname === '/release/status'
+          ? handleTrustedPublisher(legacy, env, env.GAME_REGISTRY.getByName('games'))
+          : new URL(legacy.url).pathname === '/v1/published-games'
+            ? publicInventory(legacy, env.GAME_REGISTRY.get(env.GAME_REGISTRY.idFromName('games')))
+            : provider.fetch(legacy, env, ctx),
+      ),
     ),
   ),
 );

@@ -1,6 +1,7 @@
-// Dormant SQLite implementation of StaticFenceRegistry. It is NOT added to
-// GameRegistry's constructor or RPC surface. Existing game/creation rows are
-// read only. No stateful release, catalogue, provider or route writes.
+// Static SQLite implementation of StaticFenceRegistry. The existing
+// GameRegistry constructor never initializes it; gated internal RPC wiring
+// requires the absent trusted runtime before access. Existing game/creation
+// rows are read only. No stateful release, catalogue, provider or route writes.
 import { z } from 'zod';
 import {
   type StaticAdmissionIdentity,
@@ -105,12 +106,12 @@ function validGame(gameId: string) {
 export class StaticRegistryLedger implements StaticFenceRegistry {
   private readonly storage: Sql;
   private readonly policy: StaticRegistryPolicy;
-  constructor(storage: Sql, policy: StaticRegistryPolicy) {
+  constructor(storage: Sql, policy: StaticRegistryPolicy, initialize = true) {
     this.storage = storage;
     this.policy = policy;
     // Explicit activation only in a trusted future caller. Default disabled
     // and no migration on a read; this constructor is not wired anywhere.
-    if (policy.enabled() === true) {
+    if (initialize && policy.enabled() === true) {
       storage.transactionSync(() => {
         storage.sql.exec(`CREATE TABLE IF NOT EXISTS static_publish_registrations (
           game_id TEXT PRIMARY KEY COLLATE NOCASE, creation_id TEXT NOT NULL UNIQUE,

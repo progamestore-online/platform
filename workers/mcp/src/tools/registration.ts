@@ -5,9 +5,14 @@ import type { CommunityFeed } from '../community-feed.js';
 import type { GameRegistry } from '../game-registry.js';
 import type { GitHubCredentialEnv } from '../github-app.js';
 import type { GuardEnv } from '../guards.js';
+import type { StaticRegistryWiringEnv } from '../static-registry-wiring.js';
 import type { TrustedRegistrationConfig } from '../trusted-publisher.js';
 import type { CreativeBinding } from './creative-assets.js';
-export interface Env extends GuardEnv, GitHubCredentialEnv, TrustedRegistrationConfig {
+export interface Env
+  extends GuardEnv,
+    GitHubCredentialEnv,
+    TrustedRegistrationConfig,
+    StaticRegistryWiringEnv {
   AUTH_BASE: string;
   AUTH: Fetcher;
   INFLUENCA_CREATIVE?: CreativeBinding;

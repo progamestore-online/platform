@@ -1,8 +1,8 @@
 # Dormant static registry and dispatch candidate (phase 5)
 
 The isolated static path now has a real SQLite implementation of its prior
-fence interface and an exact-path dispatcher with a signed preflight. Neither
-is imported by the live `GameRegistry` or Worker entry point. No migration,
+fence interface and an exact-path dispatcher with a signed preflight. Phase 6 adds explicitly disabled-by-default entrypoint/internal RPC wiring;
+there is still no installed trusted runtime and no static migration,
 route, DNS, public origin, auth change, provider credential, bucket, new
 subscription, game data, or actual workflow installation is performed.
 
@@ -56,8 +56,9 @@ updates `games.state`, stateful provider receipts, or catalogue rows.
 ## Dispatch integration contract
 
 `dispatchStaticRelease` is a future inner handler within the existing
-origin/rate/body wrappers. It is currently not wired: no change to
-`index.ts`, Wrangler config or auth. When disabled, **every** request,
+origin/rate/body wrappers. Phase 6 wires this exact inner handler under the existing wrappers, but the
+trusted runtime remains uninstalled; see static-wiring-foundation.md. No
+Wrangler config or auth change. When disabled, **every** request,
 including future static paths, is delegated to the original fallback with
 the original Request untouched. When enabled, only exact
 `/static-release` and `/static-release/status` can be intercepted.

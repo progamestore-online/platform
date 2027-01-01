@@ -26,6 +26,20 @@ import {
 } from './legacy-adoption-policy.js';
 import { recoveryMaintenancePaused, recoveryPublicationIsolated } from './recovery-maintenance.js';
 import type { Template } from './scaffold.js';
+import {
+  type StaticAdmissionIdentity,
+  staticArtifactRegistrationSchema,
+} from './static-artifact-admission.js';
+import type { StaticDurableReceipt, StaticFenceRecord } from './static-registry-fence.js';
+import type { StaticRegistryLedger } from './static-registry-ledger.js';
+import {
+  createConfiguredStaticRegistry,
+  loadStaticOperatorRegistrations,
+  type StaticRegistryWiringEnv,
+  staticRegistryConfigured,
+} from './static-registry-wiring.js';
+import { installedStaticRuntime } from './static-runtime-contract.js';
+
 import { loadRegistration } from './trusted-publisher.js';
 import {
   exactRecoveryReceipt,
@@ -145,6 +159,54 @@ export class GameRegistry extends DurableObject {
           `ALTER TABLE mcp_audit ADD COLUMN ${name} ${name === 'path_count' ? 'INTEGER' : 'TEXT'}`,
         );
     }
+  }
+
+  // Lazy isolated static tables, only through explicitly named internal
+  // RPCs and validated optional private R2/operator registration. No static
+  // initialization from the legacy GameRegistry constructor or existing APIs.
+  private staticLedger?: StaticRegistryLedger;
+  private requireStaticLedger(initialize = false): StaticRegistryLedger {
+    const env = this.env as unknown as StaticRegistryWiringEnv;
+    const runtime = installedStaticRuntime();
+    if (!staticRegistryConfigured(env, runtime)) throw Error('Static registry unavailable');
+    this.staticLedger ??=
+      createConfiguredStaticRegistry(this.ctx.storage, env, runtime, initialize) ?? undefined;
+    if (!this.staticLedger) throw Error('Static registry unavailable');
+    return this.staticLedger;
+  }
+  // Future trusted operator/creation path only; never an MCP/HTTP registration
+  // action. Requires matching completed template-static ownership + policy.
+  async staticRegisterReviewedGame(input: unknown) {
+    const reg = staticArtifactRegistrationSchema.parse(input);
+    const env = this.env as unknown as StaticRegistryWiringEnv;
+    const approved = loadStaticOperatorRegistrations(env)?.get(reg.gameId);
+    if (!approved || JSON.stringify(approved) !== JSON.stringify(reg))
+      throw Error('Static registration unavailable');
+    return this.requireStaticLedger(true).registerReviewedGame(reg);
+  }
+  async staticReadRegistration(gameId: string) {
+    return this.requireStaticLedger().readRegistration(gameId);
+  }
+  async staticReleaseStatus(gameId: string) {
+    return this.requireStaticLedger().status(gameId);
+  }
+  async staticClaimVerified(identity: StaticAdmissionIdentity) {
+    return this.requireStaticLedger().claimVerified(identity);
+  }
+  async staticMarkRecoveryRequired(expected: StaticFenceRecord) {
+    return this.requireStaticLedger().markRecoveryRequired(expected);
+  }
+  async staticReadFence(gameId: string) {
+    return this.requireStaticLedger().read(gameId);
+  }
+  async staticHasActivated(gameId: string, sourceSha: string) {
+    return this.requireStaticLedger().hasActivated(gameId, sourceSha);
+  }
+  async staticHasAnyActivation(gameId: string) {
+    return this.requireStaticLedger().hasAnyActivation(gameId);
+  }
+  async staticCommitReceipt(expected: StaticFenceRecord, receipt: StaticDurableReceipt) {
+    return this.requireStaticLedger().commitReceipt(expected, receipt);
   }
 
   /** Read actual registry rows, not the synthetic legacy catalog fallback. */
