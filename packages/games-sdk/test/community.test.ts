@@ -1,5 +1,26 @@
-import { describe, expect, it } from 'vitest';
-import { communityPostUrl } from '../src/community.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  communityPostUrl,
+  getRelatedCommunityPosts,
+  SUPPORTED_COMMUNITY_SOURCES,
+} from '../src/community.js';
+
+afterEach(() => vi.unstubAllGlobals());
+
+it('requests a bounded related page using both source identifiers and child mode', async () => {
+  const fetch = vi.fn(
+    async () => new Response(JSON.stringify({ posts: [{ id: 1 }, { id: 2 }], next: null })),
+  );
+  vi.stubGlobal('fetch', fetch);
+  expect(await getRelatedCommunityPosts('influenca:post_1', 1, 'child')).toEqual([{ id: 1 }]);
+  const url = new URL(fetch.mock.calls[0][0] as unknown as URL);
+  expect(url.searchParams.get('game')).toBe('influenca');
+  expect(url.searchParams.get('relatedTo')).toBe('post_1');
+  expect(url.searchParams.get('audience')).toBe('child');
+  await expect(getRelatedCommunityPosts('post_1')).rejects.toThrow();
+  await expect(getRelatedCommunityPosts('influenca:post_1', 25)).rejects.toThrow();
+  expect(SUPPORTED_COMMUNITY_SOURCES).toEqual(['canvas-club', 'influenca']);
+});
 
 describe('communityPostUrl', () => {
   const id = '9f1319c1-ee3b-4487-81cb-a726dab77f22';

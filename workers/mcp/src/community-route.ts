@@ -1,3 +1,6 @@
+/** Sources with a verified exact public route. */
+export const SUPPORTED_COMMUNITY_SOURCES = ['canvas-club', 'influenca'] as const;
+
 /** Return only supported exact source routes. This does not assess eligibility. */
 export function publicCommunityUrl(
   game: string,

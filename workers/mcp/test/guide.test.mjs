@@ -39,6 +39,7 @@ test('registered tools match the documented PGS inventory', async () => {
       'list_games',
       'platform_guide',
       'sdk_reference',
+      'related_community_posts',
       'mcp_audit_log',
     ].sort(),
   );

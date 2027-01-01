@@ -33,6 +33,7 @@ import { publishVenueAsset, venueAssetGuide } from './tools/venue-assets.js';
 import { unavailableTrustedPublisher } from './trusted-release.js';
 
 export { CommunityFeed } from './community-feed.js';
+export { SUPPORTED_COMMUNITY_SOURCES } from './community-route.js';
 export { GameRegistry } from './game-registry.js';
 
 export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
@@ -52,6 +53,31 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
       return token(gameId, scope);
     };
     const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: true };
+    this.server.registerTool(
+      'related_community_posts',
+      {
+        description:
+          'Read related public posts for a game and source post ID. Not an audience-suitability check.',
+        inputSchema: {
+          game: z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/),
+          source_id: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),
+          before: z.number().int().positive().optional(),
+          audience: z.literal('child').optional(),
+        },
+        annotations,
+      },
+      async ({ game, source_id, before, audience }) =>
+        result(async () => {
+          const url = new URL('https://example.invalid/v1/community/posts');
+          url.searchParams.set('game', game);
+          url.searchParams.set('relatedTo', source_id);
+          if (before !== undefined) url.searchParams.set('before', String(before));
+          if (audience) url.searchParams.set('audience', audience);
+          const response = await handleCommunity(new Request(url), communityOptions(this.env));
+          if (!response.ok) throw new Error('Community post unavailable');
+          return response.json();
+        }),
+    );
     this.server.registerTool(
       'platform_guide',
       { description: 'Guide to building a PGS game and rooms.', inputSchema: {}, annotations },

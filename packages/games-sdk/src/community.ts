@@ -1,5 +1,8 @@
 const endpoint = 'https://mcp.progamestore.online/v1/community/posts';
 
+/** Sources with a verified exact public route; Meme Garden is not yet supported. */
+export const SUPPORTED_COMMUNITY_SOURCES = ['canvas-club', 'influenca'] as const;
+
 export interface CommunityPost {
   /** Public representation version; absent when reading an older server. */
   schemaVersion?: 1;
@@ -25,6 +28,22 @@ export interface CommunityFilter {
 export interface CommunityPage {
   posts: CommunityPost[];
   next: number | null;
+}
+
+/** Read related public posts using a canonical `game:sourceId` key. */
+export async function getRelatedCommunityPosts(
+  postId: string,
+  limit = 24,
+  audience?: 'child',
+): Promise<CommunityPost[]> {
+  const match = /^([a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?):([A-Za-z0-9_-]{1,80})$/.exec(postId);
+  if (!match || !Number.isInteger(limit) || limit < 1 || limit > 24)
+    throw new Error('Invalid community post or limit');
+  const game = match[1];
+  const relatedTo = match[2];
+  if (!game || !relatedTo) throw new Error('Invalid community post or limit');
+  const page = await listCommunityPosts({ game, relatedTo, ...(audience ? { audience } : {}) });
+  return page.posts.slice(0, limit);
 }
 
 /** Look up a public post by its stable game and source identifiers. */

@@ -89,7 +89,7 @@ export default function App() {
       <p>Use <code>subscribeToCommunity(filter, onPage)</code> to receive updates to the latest page. Call the returned function when the feed closes.</p>
       <p><code>communityPostUrl(post)</code> validates known exact source route shapes for ordinary links and returns null for unsupported routes. It does not verify a post's eligibility or removal status.</p>
       <h2>Full Exports</h2>
-      <pre><code>export { communityPostUrl, getCommunityPost, listCommunityPosts, subscribeToCommunity, resolveMemeRecipe, GameShell, GameTopbar, GameAuth, GameButton, Leaderboard,
+      <pre><code>export { communityPostUrl, getCommunityPost, getRelatedCommunityPosts, listCommunityPosts, SUPPORTED_COMMUNITY_SOURCES, subscribeToCommunity, resolveMemeRecipe, GameShell, GameTopbar, GameAuth, GameButton, Leaderboard,
   useAuth, useRooms, useLeaderboard, useGameSounds, useSound } from '@progamestore/games'
 export type { CommunityFilter, CommunityPage, CommunityPost, MemeManifest, MemeRecipe, ResolvedMemeRecipe, GameShellProps, GameTopbarProps, GameTopbarStat,
   GameButtonProps, GameButtonVariant, GameButtonSize, LeaderboardProps,

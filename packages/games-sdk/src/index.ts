@@ -19,7 +19,9 @@ export {
   type CommunityPost,
   communityPostUrl,
   getCommunityPost,
+  getRelatedCommunityPosts,
   listCommunityPosts,
+  SUPPORTED_COMMUNITY_SOURCES,
   subscribeToCommunity,
 } from './community.js';
 export { GameAuth } from './GameAuth.js';
