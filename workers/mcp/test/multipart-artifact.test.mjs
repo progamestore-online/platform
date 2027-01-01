@@ -805,7 +805,7 @@ const { DatabaseSync } = await import('node:sqlite');
 const { MultipartStageLedger } = await import('../src/multipart-stage-ledger.ts');
 const { runMultipartStagingStep } = await import('../src/multipart-stage-runner.ts');
 const { loadRegistrations } = await import('../src/trusted-publisher.ts');
-function stageLedgerFixture(f, s) {
+function stageLedgerFixture(f, s, { stateful = false } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec(
     `CREATE TABLE trusted_releases(game_id TEXT PRIMARY KEY,phase TEXT,artifact_sha TEXT,attempt_id TEXT,lease_expires_at INTEGER,pending_evidence TEXT);CREATE TABLE creations(game_id TEXT,owner_id TEXT,repo_id INTEGER,owner_step TEXT);CREATE TABLE games(id TEXT,owner_id TEXT);`,
@@ -876,6 +876,19 @@ function stageLedgerFixture(f, s) {
       assetConfig: { html_handling: 'none', not_found_handling: 'none', run_worker_first: false },
     },
   };
+  if (stateful) {
+    registration.target.bindings.push('ROOM', 'API_SECRET');
+    registration.target.bindingResources.push(
+      {
+        name: 'ROOM',
+        type: 'durable_object_namespace',
+        class_name: 'RoomDO',
+        script_name: workerName,
+        namespace_id: 'd'.repeat(32),
+      },
+      { name: 'API_SECRET', type: 'secret_text' },
+    );
+  }
   const config = { TRUSTED_PUBLISHER_REGISTRATIONS: JSON.stringify([registration]) };
   const identity = {
     attemptId,
@@ -913,7 +926,19 @@ function stageLedgerFixture(f, s) {
       };
     else if (u.pathname.endsWith('/workers/routes')) result = [route];
     else if (u.pathname.endsWith(`/routes/${routeId}`)) result = route;
-    else if (u.pathname.endsWith(`/versions/${versionId}`)) result = { id: versionId };
+    else if (u.pathname.endsWith(`/versions/${versionId}`))
+      result = {
+        id: versionId,
+        resources: {
+          bindings: drift
+            ? [{ name: 'FOREIGN', type: 'assets' }]
+            : registration.target.bindingResources.map((b) => {
+                if (b.type !== 'durable_object_namespace') return b;
+                const { script_name: _, ...local } = b;
+                return local;
+              }),
+        },
+      };
     else if (u.pathname.endsWith('/deployments'))
       result = {
         deployments: [
@@ -1513,4 +1538,261 @@ test('concurrent response read claim cannot invoke the authenticated adapter twi
   assert.equal(calls, 1);
   finish();
   assert.equal((await first).status, 'ASSETS_STAGED_NOT_DEPLOYED');
+});
+
+const versionCandidate = '33333333-3333-4333-8333-333333333333';
+async function versionFixture({ stateful = true } = {}) {
+  const f = fixture(),
+    s = storage(),
+    a = stageLedgerFixture(f, s, { stateful }),
+    l = await finishStaging(f, s, a),
+    guard = async () => {};
+  for (let n = 0; n < f.index.parts.length; n++) await l.planNext(a.identity, input(f, s), guard);
+  const retained = { mode: 'none' },
+    plan = await l.seal(
+      a.identity,
+      input(f, s),
+      retained,
+      await multipartRetainedPolicyDigest(retained),
+      guard,
+    ),
+    custody = await fakeCustody(),
+    completion = fakeJwt('version-completion');
+  const session = l.beginEffect(a.identity, plan.manifestSha256, 'SESSION', 0, plan.retainedSha256);
+  await l.recordVerifiedResponse(
+    a.identity,
+    session,
+    a.ctx.config,
+    custody,
+    plan.retainedSha256,
+    guard,
+    async (e) => fakeProviderResponse(e.url, 200, { jwt: completion, buckets: [] }),
+  );
+  let uploaded = false,
+    drift = '',
+    readbackCount = 0;
+  const registration = loadRegistrations(a.ctx.config)[0],
+    baseline = a.ctx.approvedBaseline;
+  const ctx = {
+    config: a.ctx.config,
+    approvedBaseline: baseline,
+    cloudflareReadToken: a.ctx.cloudflareReadToken,
+    assertAdmission: guard,
+    async verifyImmutableContents(expected) {
+      readbackCount++;
+      assert.equal(expected.versionId, versionCandidate);
+      assert.equal(expected.manifestSha256, plan.manifestSha256);
+      assert.equal(expected.modules.length, 1);
+      assert.equal(
+        expected.modules[0].sha256,
+        f.index.parts[0].files.find((x) => x.path === 'modules/worker.js').sha256,
+      );
+      assert.deepEqual(expected.assetConfig, registration.target.assetConfig);
+      return drift !== 'contents';
+    },
+    async cloudflareFetch(url, init) {
+      assert.notEqual(init.method, 'POST');
+      const u = new URL(url);
+      if (
+        u.hostname === 'api.cloudflare.com' &&
+        u.pathname.endsWith('/versions') &&
+        u.searchParams.get('per_page') === '1'
+      )
+        return Response.json({
+          success: true,
+          result: { items: [{ id: uploaded ? versionCandidate : baseline.versionId }] },
+        });
+      if (
+        u.hostname === 'api.cloudflare.com' &&
+        (u.pathname.endsWith(`/versions/${baseline.versionId}`) ||
+          u.pathname.endsWith(`/versions/${versionCandidate}`))
+      ) {
+        const candidate = u.pathname.endsWith(`/versions/${versionCandidate}`);
+        const bindings = registration.target.bindingResources.map((b) => {
+          if (b.type !== 'durable_object_namespace') return b;
+          const { script_name: _, ...rest } = b;
+          return {
+            ...rest,
+            namespace_id: candidate && drift === 'namespace' ? 'e'.repeat(32) : rest.namespace_id,
+          };
+        });
+        return Response.json({
+          success: true,
+          result: {
+            id: candidate ? versionCandidate : baseline.versionId,
+            number: candidate ? 3 : 2,
+            resources: {
+              bindings,
+              script_runtime: {
+                compatibility_date:
+                  candidate && drift === 'runtime'
+                    ? '2026-06-01'
+                    : registration.target.compatibilityDate,
+                usage_model: 'standard',
+                ...(stateful
+                  ? {
+                      migration_tag: candidate && drift === 'migration' ? 'v2' : 'v1',
+                      exports: { RoomDO: { storage: 'sqlite' } },
+                    }
+                  : {}),
+              },
+            },
+          },
+        });
+      }
+      return a.ctx.cloudflareFetch(url, init);
+    },
+  };
+  return {
+    f,
+    s,
+    a,
+    l,
+    plan,
+    custody,
+    completion,
+    ctx,
+    uploaded() {
+      uploaded = true;
+    },
+    drift(value) {
+      drift = value;
+    },
+    get readbackCount() {
+      return readbackCount;
+    },
+  };
+}
+async function versionIntent(x) {
+  return x.l.beginVersionEffect(
+    x.a.identity,
+    input(x.f, x.s),
+    x.plan.manifestSha256,
+    x.plan.retainedSha256,
+    x.ctx,
+  );
+}
+async function mockConsumeVersion(x, intent) {
+  await x.l.useVersionCredential(
+    x.a.identity,
+    intent,
+    input(x.f, x.s),
+    x.custody,
+    x.ctx,
+    async (request) => {
+      assert.equal(
+        request.url,
+        `https://api.cloudflare.com/client/v4/accounts/${account}/workers/scripts/${workerName}/versions?bindings_inherit=strict`,
+      );
+      const metadata = JSON.parse(await request.form.get('metadata').text());
+      assert.equal(metadata.assets.jwt, x.completion);
+      assert.equal(metadata.main_module, 'worker.js');
+      assert.equal(metadata.bindings.find((b) => b.name === 'API_SECRET').type, 'inherit');
+      assert.deepEqual(
+        metadata.bindings.find((b) => b.name === 'ROOM'),
+        { name: 'ROOM', type: 'durable_object_namespace', class_name: 'RoomDO' },
+      );
+      assert.ok(!('migrations' in metadata));
+      assert.equal(request.form.get('worker.js').type, 'application/javascript+module');
+      assert.equal(await request.form.get('worker.js').text(), 'export default {}');
+      assert.deepEqual([...request.form.keys()], ['metadata', 'worker.js']);
+      x.uploaded();
+    },
+  );
+}
+test('dormant VERSION intent consumes completion once, preserves exact DO and strict inherited secret, verifies candidate without activation', async () => {
+  const x = await versionFixture(),
+    intent = await versionIntent(x);
+  assert.ok(intent.modulesSha256);
+  await assert.rejects(versionIntent(x), /unavailable/);
+  await mockConsumeVersion(x, intent.intentId);
+  await assert.rejects(
+    x.l.useVersionCredential(
+      x.a.identity,
+      intent.intentId,
+      input(x.f, x.s),
+      x.custody,
+      x.ctx,
+      async () => {
+        throw new Error('must not replay');
+      },
+    ),
+    /unavailable/,
+  );
+  const result = await x.l.recordVersionResponse(
+    x.a.identity,
+    intent.intentId,
+    x.ctx,
+    async (request) =>
+      fakeProviderResponse(request.url, 200, {
+        id: versionCandidate,
+        exports_reconciliation: { created: [], deleted: [], updated: [] },
+      }),
+  );
+  assert.equal(result.status, 'VERSION_UPLOADED_NOT_DEPLOYED');
+  assert.equal(result.versionId, versionCandidate);
+  assert.equal(x.readbackCount, 1);
+  const row = x.a.db.prepare('SELECT * FROM multipart_provider_plan').get();
+  assert.equal(row.completion_envelope, null);
+  assert.equal(JSON.stringify(row).includes(x.completion), false);
+  assert.equal(row.candidate_version_id, versionCandidate);
+  assert.equal(JSON.parse(row.version_evidence).versionId, versionCandidate);
+  assert.equal(
+    x.a.db.prepare('SELECT phase,pending_evidence FROM trusted_releases').get().phase,
+    'DEPLOYING',
+  );
+  assert.equal(
+    x.a.db.prepare('SELECT pending_evidence FROM trusted_releases').get().pending_evidence,
+    null,
+  );
+});
+test('candidate UUID retained after namespace/runtime/migration/content mismatch, never reupload or activate; missing receipt stays unknown', async () => {
+  for (const failure of ['namespace', 'runtime', 'migration', 'contents', 'exports', 'lost']) {
+    const x = await versionFixture(),
+      intent = await versionIntent(x);
+    await mockConsumeVersion(x, intent.intentId);
+    x.drift(failure);
+    await assert.rejects(
+      x.l.recordVersionResponse(x.a.identity, intent.intentId, x.ctx, async (request) => {
+        if (failure === 'lost') throw new Error('Lost transport');
+        return fakeProviderResponse(request.url, 200, {
+          id: versionCandidate,
+          exports_reconciliation: { created: failure === 'exports' ? ['Foreign'] : [] },
+        });
+      }),
+      /uncertain/,
+    );
+    const row = x.a.db.prepare('SELECT * FROM multipart_provider_plan').get();
+    assert.equal(row.state, 'RECOVERY_REQUIRED');
+    assert.equal(row.candidate_version_id, failure === 'lost' ? null : versionCandidate);
+    assert.equal(row.version_evidence, null);
+    assert.equal(row.completion_envelope, null);
+    assert.equal(x.a.db.prepare('SELECT phase FROM trusted_releases').get().phase, 'DEPLOYING');
+    await assert.rejects(versionIntent(x), /unavailable/);
+  }
+});
+test('staging version intent refuses prior latest drift, foreign registration, missing completion and unclaimed response', async () => {
+  let x = await versionFixture();
+  x.uploaded();
+  await assert.rejects(versionIntent(x), /Latest version drift/);
+  assert.equal(
+    x.a.db.prepare('SELECT state FROM multipart_provider_plan').get().state,
+    'ASSETS_STAGED_NOT_DEPLOYED',
+  );
+  x = await versionFixture();
+  const intent = await versionIntent(x);
+  let called = false;
+  await assert.rejects(
+    x.l.recordVersionResponse(x.a.identity, intent.intentId, x.ctx, async (e) => {
+      called = true;
+      return fakeProviderResponse(e.url, 200, { id: versionCandidate });
+    }),
+    /uncertain/,
+  );
+  assert.equal(called, false);
+  assert.equal(
+    x.a.db.prepare('SELECT candidate_version_id FROM multipart_provider_plan').get()
+      .candidate_version_id,
+    null,
+  );
 });

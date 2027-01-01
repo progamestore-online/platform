@@ -13,6 +13,15 @@ import type {
   MultipartSessionCustody,
 } from './multipart-session-custody.js';
 import type { MultipartStageIdentity } from './multipart-stage-ledger.js';
+import {
+  buildDormantVersionForm,
+  deriveMultipartVersionPlan,
+  type StagedInput,
+  type VersionReadContext,
+  verifyDormantUploadedVersion,
+  versionDigest,
+  versionPlanSchema,
+} from './multipart-version.js';
 import { loadRegistrations, type TrustedRegistrationConfig } from './trusted-publisher.js';
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
@@ -194,7 +203,7 @@ interface Storage {
   sql: SqlStorage;
   transactionSync<T>(fn: () => T): T;
 }
-type Operation = 'SESSION' | 'BUCKET';
+type Operation = 'SESSION' | 'BUCKET' | 'VERSION';
 type Row = {
   identity: string;
   nextPart: number;
@@ -210,6 +219,9 @@ type Row = {
   uploadEnvelope: string | null;
   completionEnvelope: string | null;
   expiresAt: number | null;
+  versionPlan: string | null;
+  candidateVersionId: string | null;
+  versionEvidence: string | null;
 };
 /** State mutations are called only by future internal trusted adapters. SQL
  * never contains session tokens. Intent before effect; missing outcome may not
@@ -236,6 +248,9 @@ export class MultipartProviderLedger {
       ['upload_envelope', 'TEXT'],
       ['completion_envelope', 'TEXT'],
       ['expires_at', 'INTEGER'],
+      ['version_plan', 'TEXT'],
+      ['candidate_version_id', 'TEXT'],
+      ['version_evidence', 'TEXT'],
     ] as const)
       if (!columns.has(name))
         storage.sql.exec(`ALTER TABLE multipart_provider_plan ADD COLUMN ${name} ${type}`);
@@ -278,7 +293,7 @@ export class MultipartProviderLedger {
   private row(i: MultipartStageIdentity) {
     const r = this.storage.sql
       .exec<Row>(
-        `SELECT identity,next_part AS nextPart,part_count AS partCount,manifest_sha256 AS manifestSha256,state,intent_id AS intentId,next_bucket AS nextBucket,buckets,session_digest AS sessionDigest,retained_sha256 AS retainedSha256,buckets_sha256 AS bucketsSha256,upload_envelope AS uploadEnvelope,completion_envelope AS completionEnvelope,expires_at AS expiresAt FROM multipart_provider_plan WHERE attempt_id=?`,
+        `SELECT identity,next_part AS nextPart,part_count AS partCount,manifest_sha256 AS manifestSha256,state,intent_id AS intentId,next_bucket AS nextBucket,buckets,session_digest AS sessionDigest,retained_sha256 AS retainedSha256,buckets_sha256 AS bucketsSha256,upload_envelope AS uploadEnvelope,completion_envelope AS completionEnvelope,expires_at AS expiresAt,version_plan AS versionPlan,candidate_version_id AS candidateVersionId,version_evidence AS versionEvidence FROM multipart_provider_plan WHERE attempt_id=?`,
         i.attemptId,
       )
       .toArray()[0];
@@ -554,6 +569,7 @@ export class MultipartProviderLedger {
         effect.operation === 'SESSION'
           ? `${base}/scripts/${entry.target.workerName}/assets-upload-session`
           : `${base}/assets/upload?base64=true`;
+      if (effect.operation === 'VERSION') throw new Error('Use version response checkpoint');
       if (effect.operation === 'BUCKET' && effect.claimed !== 1)
         throw new Error('Unclaimed bucket response');
       this.storage.transactionSync(() => {
@@ -796,6 +812,293 @@ export class MultipartProviderLedger {
           /* already fenced */
         }
       throw new Error('Bucket credential unavailable; reconciliation required');
+    }
+  }
+  /** Completion-token handoff is separately fenced from asset sessions.
+   * No version POST is implemented. The durable plan contains only module
+   * metadata and exact verified prior target/readback, never credential bytes. */
+  async beginVersionEffect(
+    i: MultipartStageIdentity,
+    input: StagedInput,
+    manifestSha256: string,
+    approvedRetainedSha256: string,
+    ctx: VersionReadContext,
+  ) {
+    this.fence(i);
+    const row = this.row(i);
+    if (
+      row.state !== 'ASSETS_STAGED_NOT_DEPLOYED' ||
+      row.intentId ||
+      !row.completionEnvelope ||
+      row.expiresAt === null ||
+      row.expiresAt <= Date.now() ||
+      row.manifestSha256 !== manifestSha256 ||
+      row.retainedSha256 !== hash.parse(approvedRetainedSha256) ||
+      row.versionPlan ||
+      row.candidateVersionId
+    )
+      throw new Error('Version intent unavailable');
+    const plan = await deriveMultipartVersionPlan(
+      i,
+      input,
+      manifestSha256,
+      approvedRetainedSha256,
+      ctx,
+    );
+    await ctx.assertAdmission();
+    return this.storage.transactionSync(() => {
+      this.fence(i);
+      const current = this.row(i);
+      if (
+        current.state !== 'ASSETS_STAGED_NOT_DEPLOYED' ||
+        current.intentId ||
+        current.completionEnvelope !== row.completionEnvelope ||
+        current.manifestSha256 !== manifestSha256 ||
+        current.retainedSha256 !== approvedRetainedSha256 ||
+        current.expiresAt === null ||
+        current.expiresAt <= Date.now() ||
+        current.versionPlan ||
+        current.candidateVersionId
+      )
+        throw new Error('Version plan CAS conflict');
+      const intentId = crypto.randomUUID();
+      this.storage.sql.exec(
+        `INSERT INTO multipart_provider_effects(attempt_id,intent_id,operation,ordinal,outcome) VALUES (?,?,'VERSION',0,NULL)`,
+        i.attemptId,
+        intentId,
+      );
+      const changed = this.storage.sql
+        .exec(
+          `UPDATE multipart_provider_plan SET version_plan=?,intent_id=?,state='EFFECT_INTENT' WHERE attempt_id=? AND state='ASSETS_STAGED_NOT_DEPLOYED' AND intent_id IS NULL RETURNING attempt_id`,
+          JSON.stringify(plan),
+          intentId,
+          i.attemptId,
+        )
+        .toArray();
+      if (changed.length !== 1) throw new Error('Version intent CAS lost');
+      return { intentId, modulesSha256: plan.modulesSha256, metadataSha256: plan.metadataSha256 };
+    });
+  }
+  /** Consume the encrypted completion only inside the exact one-shot VERSION
+   * intent, with bounded verified modules and exact registered metadata. The
+   * callback is a future fixed provider upload transport; no actual network
+   * write is implemented. Never return the form/token to an external caller. */
+  async useVersionCredential(
+    i: MultipartStageIdentity,
+    intentId: string,
+    input: StagedInput,
+    custody: MultipartSessionCustody,
+    ctx: VersionReadContext,
+    consumer: (request: Readonly<{ url: string; form: FormData }>) => Promise<void>,
+  ): Promise<void> {
+    let claimed = false;
+    try {
+      await ctx.assertAdmission();
+      const deadline = this.leaseDeadline(i),
+        { row, effect } = this.intent(i, intentId);
+      if (
+        effect.operation !== 'VERSION' ||
+        !row.versionPlan ||
+        !row.completionEnvelope ||
+        !row.bucketsSha256 ||
+        effect.claimed !== 0 ||
+        row.candidateVersionId
+      )
+        throw new Error('Version credential intent mismatch');
+      const plan = versionPlanSchema.parse(JSON.parse(row.versionPlan)),
+        envelope = JSON.parse(row.completionEnvelope) as CredentialEnvelope;
+      if (plan.manifestSha256 !== row.manifestSha256 || plan.retainedSha256 !== row.retainedSha256)
+        throw new Error('Version sealed manifest drift');
+      this.storage.transactionSync(() => {
+        this.fence(i);
+        this.intent(i, intentId);
+        const changed = this.storage.sql
+          .exec(
+            `UPDATE multipart_provider_effects SET credential_claimed=1 WHERE attempt_id=? AND intent_id=? AND operation='VERSION' AND credential_claimed=0 AND outcome IS NULL RETURNING intent_id`,
+            i.attemptId,
+            intentId,
+          )
+          .toArray();
+        if (changed.length !== 1) throw new Error('Version credential already consumed');
+      });
+      claimed = true;
+      await custody.use(
+        envelope,
+        this.credentialContext(i, row, row.bucketsSha256, 'completion'),
+        deadline,
+        async (jwt) => {
+          const request = await buildDormantVersionForm(i, input, plan, jwt, ctx);
+          await ctx.assertAdmission();
+          this.leaseDeadline(i);
+          this.intent(i, intentId);
+          if (row.expiresAt === null || Date.now() >= row.expiresAt)
+            throw new Error('Completion credential expired');
+          await consumer(Object.freeze(request));
+        },
+      );
+    } catch {
+      if (claimed)
+        try {
+          this.markUncertain(i, intentId);
+        } catch {
+          /* already fenced */
+        }
+      throw new Error('Version credential unavailable; reconciliation required');
+    }
+  }
+  /** Record the genuine authenticated response once, then read-only verify
+   * the exact immutable candidate; a lost response cannot be guessed from a
+   * newest version. Positive candidate UUID survives later readback failure. */
+  async recordVersionResponse(
+    i: MultipartStageIdentity,
+    intentId: string,
+    ctx: VersionReadContext,
+    readAuthenticatedResponse: (
+      expected: Readonly<{
+        url: string;
+        intentId: string;
+        manifestSha256: string;
+        modulesSha256: string;
+        metadataSha256: string;
+      }>,
+    ) => Promise<Response>,
+  ) {
+    let conflict = false;
+    try {
+      await ctx.assertAdmission();
+      this.leaseDeadline(i);
+      const { row, effect } = this.intent(i, intentId);
+      if (
+        effect.operation !== 'VERSION' ||
+        effect.claimed !== 1 ||
+        !row.versionPlan ||
+        row.candidateVersionId
+      )
+        throw new Error('Version response intent mismatch');
+      const plan = versionPlanSchema.parse(JSON.parse(row.versionPlan));
+      const registration = loadRegistrations(ctx.config)?.find((r) => r.gameId === i.gameId);
+      if (
+        !registration ||
+        (await versionDigest(registration)) !== i.registrationSha256 ||
+        plan.manifestSha256 !== row.manifestSha256 ||
+        plan.retainedSha256 !== row.retainedSha256
+      )
+        throw new Error('Version registration/manifest drift');
+      const url = `https://api.cloudflare.com/client/v4/accounts/${registration.target.accountId}/workers/scripts/${registration.target.workerName}/versions${registration.target.bindingResources.some((b) => b.type === 'secret_text') ? '?bindings_inherit=strict' : ''}`;
+      this.storage.transactionSync(() => {
+        this.fence(i);
+        this.intent(i, intentId);
+        const changed = this.storage.sql
+          .exec(
+            `UPDATE multipart_provider_effects SET response_claimed=1 WHERE attempt_id=? AND intent_id=? AND operation='VERSION' AND response_claimed=0 AND outcome IS NULL RETURNING intent_id`,
+            i.attemptId,
+            intentId,
+          )
+          .toArray();
+        if (changed.length !== 1) {
+          conflict = true;
+          throw new Error('Version response already claimed');
+        }
+      });
+      const response = await readAuthenticatedResponse(
+        Object.freeze({
+          url,
+          intentId,
+          manifestSha256: plan.manifestSha256,
+          modulesSha256: plan.modulesSha256,
+          metadataSha256: plan.metadataSha256,
+        }),
+      );
+      if (response.url !== url || response.redirected || response.status !== 200 || !response.body)
+        throw new Error('Version upload response invalid');
+      const reader = response.body.getReader(),
+        chunks: Uint8Array[] = [];
+      let length = 0;
+      try {
+        for (;;) {
+          const x = await reader.read();
+          if (x.done) break;
+          length += x.value.length;
+          if (length > 1024 * 1024) {
+            await reader.cancel();
+            throw new Error('Version upload response bound');
+          }
+          chunks.push(x.value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const bytes = new Uint8Array(length);
+      let off = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, off);
+        off += chunk.length;
+      }
+      const result = z
+        .object({
+          success: z.literal(true),
+          result: z.object({
+            id: z.string().uuid(),
+            exports_reconciliation: z.record(z.string(), z.unknown()).optional(),
+          }),
+        })
+        .parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))).result;
+      if (result.id === plan.baseline.versionId || result.id === plan.baseline.deploymentId)
+        throw new Error('Candidate UUID invalid');
+      // Persist authentic candidate UUID before external readback. No secret or
+      // full provider body retained, and no pending activation evidence yet.
+      this.storage.transactionSync(() => {
+        this.intent(i, intentId);
+        const changed = this.storage.sql
+          .exec(
+            `UPDATE multipart_provider_plan SET candidate_version_id=?,completion_envelope=NULL WHERE attempt_id=? AND intent_id=? AND candidate_version_id IS NULL RETURNING attempt_id`,
+            result.id,
+            i.attemptId,
+            intentId,
+          )
+          .toArray();
+        if (changed.length !== 1) throw new Error('Candidate checkpoint CAS lost');
+      });
+      if (
+        result.exports_reconciliation &&
+        Object.values(result.exports_reconciliation).some(
+          (value) => !Array.isArray(value) || value.length !== 0,
+        )
+      )
+        throw new Error('Provider exports changed unexpectedly');
+      const evidence = await verifyDormantUploadedVersion(i, plan, result.id, ctx);
+      await ctx.assertAdmission();
+      this.storage.transactionSync(() => {
+        this.fence(i);
+        this.intent(i, intentId);
+        const updated = this.storage.sql
+          .exec(
+            `UPDATE multipart_provider_plan SET version_evidence=?,state='VERSION_UPLOADED_NOT_DEPLOYED',intent_id=NULL WHERE attempt_id=? AND candidate_version_id=? AND intent_id=? AND state='EFFECT_INTENT' RETURNING attempt_id`,
+            JSON.stringify(evidence),
+            i.attemptId,
+            result.id,
+            intentId,
+          )
+          .toArray();
+        if (updated.length !== 1) throw new Error('Version verification CAS lost');
+        const audit = this.storage.sql
+          .exec(
+            `UPDATE multipart_provider_effects SET outcome='VERIFIED' WHERE attempt_id=? AND intent_id=? AND response_claimed=1 AND outcome IS NULL RETURNING intent_id`,
+            i.attemptId,
+            intentId,
+          )
+          .toArray();
+        if (audit.length !== 1) throw new Error('Version audit CAS lost');
+      });
+      return { status: 'VERSION_UPLOADED_NOT_DEPLOYED', versionId: result.id } as const;
+    } catch {
+      if (!conflict)
+        try {
+          this.markUncertain(i, intentId);
+        } catch {
+          /* already fenced */
+        }
+      throw new Error('Version outcome uncertain; reconciliation required');
     }
   }
   // Uncertain external outcomes are never auto-resubmitted or made ready.

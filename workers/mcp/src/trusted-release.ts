@@ -250,7 +250,10 @@ export async function inspectVersionHash(
   }
 }
 
-function canonicalBindings(bindings: RegisteredBinding[], readbackWorker?: string): string | null {
+export function canonicalBindings(
+  bindings: RegisteredBinding[],
+  readbackWorker?: string,
+): string | null {
   if (!Array.isArray(bindings)) return null;
   const result: string[] = [];
   for (const binding of bindings) {
