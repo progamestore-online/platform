@@ -27,15 +27,11 @@
   "migrations": [
     {
       "tag": "v1",
-      "new_sqlite_classes": [
-        "RoomDO"
-      ]
+      "new_sqlite_classes": ["RoomDO"]
     },
     {
       "tag": "v2",
-      "new_sqlite_classes": [
-        "Drawing"
-      ]
+      "new_sqlite_classes": ["Drawing"]
     }
   ]
 }

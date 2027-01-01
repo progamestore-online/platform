@@ -34,7 +34,7 @@ function card(post) {
     image.loading = 'lazy';
   }
   append(item, 'p', post.text);
-  if (link) append(item, 'a', 'Open in ' + post.gameName).href = link;
+  if (link) append(item, 'a', `Open in ${post.gameName}`).href = link;
 }
 
 async function load(reset) {
@@ -53,7 +53,7 @@ async function load(reset) {
   }
   if (next) query.set('before', next);
   try {
-    const response = await fetch(endpoint + '?' + query, { signal: controller.signal });
+    const response = await fetch(`${endpoint}?${query}`, { signal: controller.signal });
     if (!response.ok) throw new Error('Feed request failed');
     const page = await response.json();
     if (active !== controller) return;
@@ -70,7 +70,8 @@ async function load(reset) {
 }
 
 const url = new URL(location.href);
-for (const key of ['game', 'topic']) form.elements.namedItem(key).value = url.searchParams.get(key) ?? '';
+for (const key of ['game', 'topic'])
+  form.elements.namedItem(key).value = url.searchParams.get(key) ?? '';
 form.addEventListener('submit', (event) => {
   event.preventDefault();
   void load(true);
