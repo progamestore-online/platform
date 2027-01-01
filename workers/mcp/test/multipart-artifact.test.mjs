@@ -800,3 +800,231 @@ test('expired foreign drifted attempt or staged tamper before/during session blo
   await assert.rejects(uploadFixture(f, s, broken));
   assert.equal(broken.requests, 1);
 });
+
+const { DatabaseSync } = await import('node:sqlite');
+const { MultipartStageLedger } = await import('../src/multipart-stage-ledger.ts');
+const { runMultipartStagingStep } = await import('../src/multipart-stage-runner.ts');
+const { loadRegistrations } = await import('../src/trusted-publisher.ts');
+function stageLedgerFixture(f, s) {
+  const db = new DatabaseSync(':memory:');
+  db.exec(
+    `CREATE TABLE trusted_releases(game_id TEXT PRIMARY KEY,phase TEXT,artifact_sha TEXT,attempt_id TEXT,lease_expires_at INTEGER,pending_evidence TEXT);CREATE TABLE creations(game_id TEXT,owner_id TEXT,repo_id INTEGER,owner_step TEXT);CREATE TABLE games(id TEXT,owner_id TEXT);`,
+  );
+  db.prepare(
+    "INSERT INTO trusted_releases VALUES ('large-game','DEPLOYING',?,?,unixepoch('now')+300,NULL)",
+  ).run(source, attemptId);
+  db.prepare("INSERT INTO creations VALUES ('large-game','owner',?,'done')").run(repoId);
+  db.exec("INSERT INTO games VALUES ('large-game','owner')");
+  const ledger = new MultipartStageLedger({
+    sql: {
+      exec(q, ...args) {
+        const rows = db.prepare(q).all(...args);
+        return { toArray: () => rows };
+      },
+    },
+    transactionSync(fn) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const value = fn();
+        db.exec('COMMIT');
+        return value;
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+    },
+  });
+  const routeId = 'a'.repeat(32),
+    zoneId = 'b'.repeat(32),
+    versionId = '11111111-1111-4111-8111-111111111111',
+    deploymentId = '22222222-2222-4222-8222-222222222222';
+  const baseline = {
+    gameId: 'large-game',
+    versionId,
+    deploymentId,
+    routeId,
+    sha: 'f'.repeat(40),
+    proofSha256: null,
+  };
+  const registration = {
+    gameId: 'large-game',
+    repoId,
+    repoOwnerId: 123,
+    oidcSubjectMode: 'immutable',
+    audience: 'https://mcp.progamestore.online/release',
+    jobWorkflowRef: `progamestore-online/platform/.github/workflows/release.yml@${'a'.repeat(40)}`,
+    jobWorkflowSha: 'a'.repeat(40),
+    releaseWorkflowPath: '.github/workflows/release.yml',
+    buildWorkflowPath: policy.workflowPath,
+    buildWorkflowBlobSha: policy.buildWorkflowBlobSha,
+    buildJobName: policy.buildJobName,
+    buildRequiredSteps: policy.buildRequiredSteps,
+    artifactName: 'pgs-large-game-index',
+    allowGitHubArtifactStoragePool: true,
+    proofPath: 'pgs-release-proof.json',
+    target: {
+      accountId: account,
+      workerName,
+      zoneId,
+      routeId,
+      routePattern: 'large-game.progamestore.online/*',
+      bindings: ['ASSETS'],
+      bindingResources: [{ name: 'ASSETS', type: 'assets' }],
+      mainModule: 'worker.js',
+      compatibilityDate: '2026-05-01',
+      compatibilityFlags: [],
+      assetConfig: { html_handling: 'none', not_found_handling: 'none', run_worker_first: false },
+    },
+  };
+  const config = { TRUSTED_PUBLISHER_REGISTRATIONS: JSON.stringify([registration]) };
+  const identity = {
+    attemptId,
+    gameId: 'large-game',
+    ownerId: 'owner',
+    repoId,
+    sourceSha: source,
+    runId,
+    indexArtifactId: indexId,
+    indexArtifactDigest: f.request.indexArtifactDigest,
+    registrationSha256: hash(Buffer.from(JSON.stringify(loadRegistrations(config)[0]))),
+    baselineSha256: hash(Buffer.from(JSON.stringify(baseline))),
+  };
+  const route = { id: routeId, pattern: registration.target.routePattern, script: workerName };
+  let drift = false,
+    admit = true,
+    providerReads = 0;
+  const cloudflareFetch = async (url, init) => {
+    providerReads++;
+    assert.notEqual(init.method, 'POST');
+    const u = new URL(url);
+    if (u.hostname === 'large-game.progamestore.online') {
+      assert.equal(init.headers.Authorization, undefined);
+      if (u.pathname === '/pgs-build-id.txt') return new Response(`${baseline.sha}\n`);
+      if (u.pathname === '/pgs-release-proof.json') return new Response(null, { status: 404 });
+    }
+    assert.equal(init.headers.Authorization, 'Bearer synthetic-cf-read');
+    assert.equal(u.hostname, 'api.cloudflare.com');
+    let result;
+    if (u.pathname.endsWith('/settings'))
+      result = {
+        bindings: drift
+          ? [{ name: 'FOREIGN', type: 'assets' }]
+          : registration.target.bindingResources,
+      };
+    else if (u.pathname.endsWith('/workers/routes')) result = [route];
+    else if (u.pathname.endsWith(`/routes/${routeId}`)) result = route;
+    else if (u.pathname.endsWith(`/versions/${versionId}`)) result = { id: versionId };
+    else if (u.pathname.endsWith('/deployments'))
+      result = {
+        deployments: [
+          {
+            id: deploymentId,
+            strategy: 'percentage',
+            versions: [{ version_id: versionId, percentage: 100 }],
+          },
+        ],
+      };
+    else throw new Error('Unexpected provider route');
+    return Response.json({ success: true, result });
+  };
+  const ctx = {
+    ledger,
+    backend: s.backend,
+    config,
+    approvedBaseline: baseline,
+    githubReadToken: token,
+    cloudflareReadToken: 'synthetic-cf-read',
+    githubFetch: f.fetcher,
+    cloudflareFetch,
+    async verifyAdmission() {
+      return admit;
+    },
+  };
+  return {
+    ledger,
+    identity,
+    ctx,
+    db,
+    drift() {
+      drift = true;
+    },
+    deny() {
+      admit = false;
+    },
+    get providerReads() {
+      return providerReads;
+    },
+  };
+}
+test('resumable staging runs exactly one index/shard step per invocation, checkpoints actual 52 MiB and no provider writes', async () => {
+  const f = fixture({ large: true }),
+    s = storage(),
+    a = stageLedgerFixture(f, s);
+  for (let i = 0; i < 20; i++) {
+    const before = f.downloads.length;
+    const result = await runMultipartStagingStep(a.identity, a.ctx);
+    assert.equal(result.status, i === 19 ? 'STAGED_NOT_PUBLISHED' : 'CONTINUE');
+    assert.equal(f.downloads.length - before, i === 19 ? 0 : 1);
+    assert.ok(a.providerReads > 0);
+  }
+  assert.deepEqual(f.downloads, [indexId, ...f.index.parts.map((p) => p.artifactId)]);
+  assert.equal((await verifyStagedMultipart(input(f, s))).partCount, 18);
+  assert.equal(a.db.prepare('SELECT phase FROM trusted_releases').get().phase, 'DEPLOYING');
+  assert.equal(a.db.prepare('SELECT count(*) AS n FROM multipart_stage_audit').get().n, 20);
+  assert.equal((await runMultipartStagingStep(a.identity, a.ctx)).status, 'STAGED_NOT_PUBLISHED');
+});
+test('same-fence claims block overlap, exact R2 crash replay works after claim expiry, foreign evidence cannot advance', async () => {
+  const f = fixture(),
+    s = storage(),
+    a = stageLedgerFixture(f, s);
+  const claim = a.ledger.claim(a.identity).claim;
+  assert.equal(a.ledger.claim(a.identity).status, 'BUSY');
+  assert.throws(
+    () =>
+      a.ledger.commit(claim, {
+        step: 'PART',
+        ordinal: 1,
+        artifactDigest: `sha256:${'a'.repeat(64)}`,
+      }),
+    /order/,
+  );
+  // Simulate a crash after immutable R2 index writes, before durable CAS.
+  const { stageMultipartStep } = await import('../src/multipart-artifact.ts');
+  await stageMultipartStep({
+    ...input(f, s),
+    step: claim.step,
+    checkpoints: [],
+    assertClaim: async () => a.ledger.assertClaim(claim),
+  });
+  const writes = s.writes;
+  a.db.exec("UPDATE multipart_stage_attempts SET claim_until=unixepoch('now')-1");
+  assert.equal((await runMultipartStagingStep(a.identity, a.ctx)).status, 'CONTINUE');
+  assert.equal(s.writes, writes);
+  assert.throws(() => a.ledger.assertClaim(claim), /expired|changed/);
+  assert.throws(
+    () => a.ledger.claim({ ...a.identity, indexArtifactDigest: `sha256:${'b'.repeat(64)}` }),
+    /collision/,
+  );
+  a.db.exec("UPDATE trusted_releases SET lease_expires_at=unixepoch('now')-1");
+  assert.throws(() => a.ledger.claim(a.identity), /stale/);
+  assert.equal(a.db.prepare('SELECT phase FROM trusted_releases').get().phase, 'DEPLOYING');
+});
+test('wrong registry identity, operator policy, provider binding/route baseline drift or absent signed admission blocks staging', async () => {
+  const f = fixture(),
+    s = storage(),
+    a = stageLedgerFixture(f, s);
+  for (const identity of [
+    { ...a.identity, repoId: 999 },
+    { ...a.identity, registrationSha256: 'a'.repeat(64) },
+    { ...a.identity, ownerId: 'foreign' },
+  ])
+    await assert.rejects(runMultipartStagingStep(identity, a.ctx));
+  assert.equal(s.writes, 0);
+  a.drift();
+  await assert.rejects(runMultipartStagingStep(a.identity, a.ctx), /drift/);
+  assert.equal(s.writes, 0);
+  const b = stageLedgerFixture(f, s);
+  b.deny();
+  await assert.rejects(runMultipartStagingStep(b.identity, b.ctx), /drift/);
+  assert.equal(s.writes, 0);
+});

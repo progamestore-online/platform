@@ -724,3 +724,187 @@ export async function openStagedMultipart(input: StagedInput) {
   };
   return Object.freeze({ summary, files, walk });
 }
+
+/** Internal one-action staging primitive. Each invocation independently
+ * verifies exact reviewed build, hosted inventory and current main. No provider
+ * writes; only immutable R2 staging under the supplied existing fence guard.
+ * Completed checkpoints must come from same-DO durable SQL, never caller JSON.
+ */
+export async function stageMultipartStep(
+  input: StagedInput & {
+    appReadToken: string;
+    fetcher: typeof fetch;
+    step: import('./multipart-stage-ledger.js').StageStep;
+    checkpoints: readonly import('./multipart-stage-ledger.js').StageEvidence[];
+    assertClaim: () => Promise<void>;
+  },
+): Promise<import('./multipart-stage-ledger.js').StageEvidence> {
+  const policy = policySchema.parse(input.policy),
+    request = requestSchema.parse(input.request),
+    prefix = keyPrefix(input.attemptId);
+  const { appReadToken: token, fetcher, backend, step } = input;
+  if (!token) throw new Error('Game-scoped GitHub App read required');
+  const guard = () => input.assertClaim();
+  await guard();
+  if (
+    !(await verifyCompletedBuild(
+      policy.repo,
+      token,
+      {
+        gameId: game(policy),
+        sourceSha: request.sourceSha,
+        buildRunId: request.runId,
+        artifactId: request.indexArtifactId,
+        artifactDigest: request.indexArtifactDigest,
+      },
+      {
+        buildWorkflowPath: policy.workflowPath,
+        buildWorkflowBlobSha: policy.buildWorkflowBlobSha,
+        buildJobName: policy.buildJobName,
+        buildRequiredSteps: policy.buildRequiredSteps,
+      },
+      fetcher,
+    ))
+  )
+    throw new Error('Multipart reviewed build steps rejected');
+  const before = await inventory(policy, request, token, fetcher);
+  const verifyCurrent = async () => {
+    const after = await inventory(policy, request, token, fetcher);
+    if (JSON.stringify(before) !== JSON.stringify(after))
+      throw new Error('Multipart hosted inventory changed');
+    const head = await fetcher(`https://api.github.com/repos/${policy.repo}/commits/main`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'pgs-multipart-artifact',
+      },
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
+    });
+    if (
+      !head.ok ||
+      !head.body ||
+      z.object({ sha }).parse(parse(await readBounded(head.body, 256 * 1024))).sha !==
+        request.sourceSha
+    )
+      throw new Error('Multipart source moved');
+    await guard();
+  };
+  const intentBytes = intent(policy, request),
+    intentDigest = await hashBytes(intentBytes);
+  if (step.step === 'INDEX') {
+    if (input.checkpoints.length) throw new Error('Unexpected index checkpoints');
+    const anchor = before.find((a) => a.name === indexName(policy));
+    if (
+      !anchor ||
+      anchor.id !== request.indexArtifactId ||
+      anchor.digest !== request.indexArtifactDigest
+    )
+      throw new Error('Multipart index not in exact hosted build');
+    const fetched = await fetchTrustedArtifact(
+      policy,
+      {
+        runId: request.runId,
+        sha: request.sourceSha,
+        artifactName: indexName(policy),
+        artifactId: request.indexArtifactId,
+        expectedDigest: request.indexArtifactDigest,
+        maxBytes: multipartLimits.partArchive,
+      },
+      token,
+      fetcher,
+    );
+    if (!fetched.ok) throw new Error('Multipart index download rejected');
+    const { index, bodySha256 } = await parseIndexArchive(fetched.bytes, policy, request);
+    matchInventory(before, index, policy, request, fetched.bytes.byteLength);
+    await verifyCurrent();
+    await immutableWrite(
+      backend,
+      `${prefix}/intent.json`,
+      intentBytes,
+      intentDigest,
+      'application/json',
+    );
+    await guard();
+    await immutableWrite(
+      backend,
+      indexKey(prefix),
+      fetched.bytes,
+      request.indexArtifactDigest.slice(7),
+      'application/zip',
+    );
+    await verifyCurrent();
+    return { step: 'INDEX', indexBodySha256: bodySha256, partCount: index.parts.length };
+  }
+  await readExact(backend, `${prefix}/intent.json`, intentBytes.byteLength, intentDigest);
+  const zip = await backend.read(indexKey(prefix), multipartLimits.partArchive);
+  if (!zip) throw new Error('Multipart staged index missing');
+  const { index, bodySha256, bodyBytes } = await parseIndexArchive(zip, policy, request);
+  matchInventory(before, index, policy, request, zip.byteLength);
+  const first = input.checkpoints[0];
+  if (
+    first?.step !== 'INDEX' ||
+    first.indexBodySha256 !== bodySha256 ||
+    first.partCount !== index.parts.length
+  )
+    throw new Error('Multipart ledger index checkpoint mismatch');
+  const completeParts = input.checkpoints.slice(1);
+  if (
+    completeParts.length > index.parts.length ||
+    completeParts.some(
+      (e, i) =>
+        e.step !== 'PART' ||
+        e.ordinal !== i + 1 ||
+        e.artifactDigest !== index.parts[i].artifactDigest,
+    )
+  )
+    throw new Error('Multipart ledger shard checkpoint mismatch');
+  if (step.step === 'PART') {
+    if (step.ordinal !== completeParts.length + 1 || step.ordinal > index.parts.length)
+      throw new Error('Multipart shard step out of order');
+    const part = index.parts[step.ordinal - 1];
+    const fetched = await fetchTrustedArtifact(
+      policy,
+      {
+        runId: request.runId,
+        sha: request.sourceSha,
+        artifactName: part.name,
+        artifactId: part.artifactId,
+        expectedDigest: part.artifactDigest,
+        maxBytes: multipartLimits.partArchive,
+      },
+      token,
+      fetcher,
+    );
+    if (!fetched.ok) throw new Error('Multipart shard download rejected');
+    await verifyPart(fetched.bytes, part, index);
+    await verifyCurrent();
+    await immutableWrite(
+      backend,
+      partKey(prefix, part),
+      fetched.bytes,
+      part.artifactDigest.slice(7),
+      'application/zip',
+    );
+    await verifyCurrent();
+    return { step: 'PART', ordinal: part.ordinal, artifactDigest: part.artifactDigest };
+  }
+  if (completeParts.length !== index.parts.length)
+    throw new Error('Multipart ledger is incomplete');
+  // Each prior checkpoint was generated only after independent verified ZIP
+  // readback. The next provider planning phase must re-verify all stored bytes
+  // in bounded steps; this marker certifies staging only, never live readiness.
+  const summary = summarize(input.attemptId, index, request, bodySha256, zip.byteLength, bodyBytes);
+  const complete = jsonBytes(summary);
+  await verifyCurrent();
+  await immutableWrite(
+    backend,
+    `${prefix}/complete.json`,
+    complete,
+    await hashBytes(complete),
+    'application/json',
+  );
+  await verifyCurrent();
+  return { step: 'COMPLETE', indexBodySha256: bodySha256, proofSha256: summary.proofSha256 };
+}
