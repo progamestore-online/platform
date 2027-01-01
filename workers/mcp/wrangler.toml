@@ -11,6 +11,9 @@ zone_name = "progamestore.online"
 [[kv_namespaces]]
 binding = "OAUTH_KV"
 # Wrangler creates the namespace on first deployment.
+[[r2_buckets]]
+binding = "TRUSTED_PUBLISHER_ARTIFACTS"
+bucket_name = "pgs-trusted-release-artifacts"
 [[services]]
 binding = "AUTH"
 service = "progamestore-auth"
