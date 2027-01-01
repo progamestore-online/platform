@@ -8,7 +8,11 @@ import {
   type PublisherConfig,
   verifyCompletedBuild,
 } from './trusted-publisher.js';
-import { CloudflareWorkerProvider, type ReleaseState } from './trusted-release.js';
+import {
+  CloudflareWorkerProvider,
+  type ReleaseReceipt,
+  type ReleaseState,
+} from './trusted-release.js';
 
 const gameIdSchema = z.string().regex(/^[a-z][a-z0-9-]{0,46}[a-z0-9]$/);
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
@@ -30,6 +34,26 @@ const historyList = z
   .min(1)
   .max(100)
   .refine((items) => new Set(items.map((item) => item.id)).size === items.length);
+const historicalReceiptSchema = z.strictObject({
+  sha,
+  deploymentId: uuid,
+  deployedAt: z.string().datetime({ offset: true }),
+  source: z.literal('automatic'),
+  evidence: z.strictObject({
+    versionId: uuid,
+    routeId: z.string().regex(/^[a-f0-9]{32}$/),
+    artifactId: id,
+    runId: id,
+    artifactDigest: digest,
+    proofPath: z.string(),
+    proofSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
+});
+const repeatSchema = z.strictObject({
+  currentMainSha: sha,
+  reviewedAt: z.string().datetime({ offset: true }),
+  expiresAt: z.string().datetime({ offset: true }),
+});
 const recoverySchema = z.strictObject({
   gameId: gameIdSchema,
   failedSha: sha,
@@ -51,6 +75,7 @@ const recoverySchema = z.strictObject({
     deployments: historyList.optional(),
   }),
   gateAttestation: attestationSchema.optional(),
+  repeat: repeatSchema.optional(),
 });
 type RecoveryPolicy = z.infer<typeof recoverySchema>;
 export interface TrustedRecoveryConfig extends PublisherConfig {
@@ -68,6 +93,7 @@ export interface RecoveryEvidence {
   artifactDigest: string;
   baseline: RecoveryPolicy['baseline'];
   gate: { source: 'app' | 'operator-attested'; updatedAt: string; observedAt?: string };
+  repeat?: z.infer<typeof repeatSchema> & { priorReceipt: ReleaseReceipt };
 }
 export interface RecoveryRegistry {
   getRelease(id: string): Promise<ReleaseState | null>;
@@ -76,6 +102,7 @@ export interface RecoveryRegistry {
 type Blocker =
   | 'PUBLISHER_NOT_DISABLED'
   | 'NOT_UNPUBLISHED_FAILED_ATTEMPT'
+  | 'REPEAT_RECEIPT_UNVERIFIED'
   | 'GITHUB_APP_UNAVAILABLE'
   | 'FAILED_RUN_UNVERIFIED'
   | 'BUILD_UNVERIFIED'
@@ -107,10 +134,61 @@ export function recoveryPolicy(
       return null;
     if (b.proofSha256 === null && (!b.versions || !b.deployments)) return null;
     if (policy.gateAttestation && policy.gateAttestation.gameId !== policy.gameId) return null;
+    const r = policy.repeat;
+    if (
+      r &&
+      (!b.versions ||
+        !b.deployments ||
+        b.proofSha256 === null ||
+        r.currentMainSha === policy.failedSha ||
+        r.currentMainSha === b.sourceSha ||
+        Date.parse(r.expiresAt) <= Date.parse(r.reviewedAt) ||
+        Date.parse(r.expiresAt) - Date.parse(r.reviewedAt) > maxAge)
+    )
+      return null;
     return policy;
   } catch {
     return null;
   }
+}
+export function repeatIsFresh(repeat: z.infer<typeof repeatSchema>, now: number): boolean {
+  const reviewed = Date.parse(repeat.reviewedAt),
+    expires = Date.parse(repeat.expiresAt);
+  return (
+    Number.isFinite(reviewed) &&
+    Number.isFinite(expires) &&
+    reviewed <= now &&
+    now < expires &&
+    expires - reviewed <= maxAge
+  );
+}
+export function exactRecoveryReceipt(
+  receipt: ReleaseReceipt | null | undefined,
+  baseline: RecoveryPolicy['baseline'],
+  proofPath?: string,
+): receipt is ReleaseReceipt & { evidence: NonNullable<ReleaseReceipt['evidence']> } {
+  const e = receipt?.evidence;
+  return Boolean(
+    receipt &&
+      e &&
+      historicalReceiptSchema.safeParse(receipt).success &&
+      receipt.source === 'automatic' &&
+      receipt.sha === baseline.sourceSha &&
+      receipt.deploymentId === baseline.deploymentId &&
+      Number.isFinite(Date.parse(receipt.deployedAt)) &&
+      e.versionId === baseline.versionId &&
+      e.routeId === baseline.routeId &&
+      e.proofSha256 === baseline.proofSha256 &&
+      /^[a-f0-9]{64}$/.test(e.proofSha256) &&
+      typeof e.proofPath === 'string' &&
+      /^[A-Za-z0-9_./-]{1,240}$/.test(e.proofPath) &&
+      e.proofPath !== 'pgs-build-id.txt' &&
+      e.proofPath.split('/').every((p) => p && p !== '.' && p !== '..') &&
+      (!proofPath || e.proofPath === proofPath) &&
+      id.safeParse(e.runId).success &&
+      id.safeParse(e.artifactId).success &&
+      digest.safeParse(e.artifactDigest).success,
+  );
 }
 interface ReadJson {
   status: number;
@@ -341,9 +419,18 @@ export async function inspectTrustedRecovery(
     target.leaseExpiresAt !== null ||
     target.error !== 'Provider reconciliation required' ||
     target.receipt ||
-    target.hasPriorReceipt
+    Boolean(target.hasPriorReceipt) !== Boolean(policy.repeat)
   )
     return blocked('NOT_UNPUBLISHED_FAILED_ATTEMPT');
+  const repeat = policy.repeat;
+  const priorReceipt = target.recoveryPredecessor;
+  if (
+    repeat &&
+    (!repeatIsFresh(repeat, now) ||
+      !exactRecoveryReceipt(priorReceipt, policy.baseline, registration.proofPath))
+  )
+    return blocked('REPEAT_RECEIPT_UNVERIFIED');
+  const reviewedMain = repeat?.currentMainSha ?? policy.failedSha;
   let stage: Blocker = 'GITHUB_APP_UNAVAILABLE';
   try {
     if (
@@ -367,6 +454,23 @@ export async function inspectTrustedRecovery(
       if (response.status !== 200) throw new Error('Recovery read unavailable');
       return object(response.body);
     };
+    const descendant = async (base: string, next: string): Promise<boolean> => {
+      const c = await gh(`/compare/${base}...${next}?per_page=1`);
+      return (
+        c?.status === 'ahead' &&
+        Number.isSafeInteger(c.ahead_by) &&
+        Number(c.ahead_by) > 0 &&
+        c.behind_by === 0 &&
+        object(c.base_commit)?.sha === base &&
+        object(c.merge_base_commit)?.sha === base
+      );
+    };
+    const current = async () =>
+      (await gh('/commits/main'))?.sha === reviewedMain &&
+      (!repeat ||
+        ((await descendant(policy.baseline.sourceSha, policy.failedSha)) &&
+          (await descendant(policy.failedSha, reviewedMain)) &&
+          (await gh('/commits/main'))?.sha === reviewedMain));
     stage = 'FAILED_RUN_UNVERIFIED';
     const failed = await gh(`/actions/runs/${policy.releaseRunId}`);
     const ref = `progamestore-online/platform/.github/workflows/pgs-trusted-release.yml@${policy.failedJobWorkflowSha}`;
@@ -391,7 +495,11 @@ export async function inspectTrustedRecovery(
       !Number.isFinite(finishedAt) ||
       (policy.baseline.versions && (!Number.isFinite(startedAt) || startedAt > finishedAt)) ||
       finishedAt > now ||
-      (await gh('/commits/main'))?.sha !== policy.failedSha
+      (repeat &&
+        (Date.parse(repeat.reviewedAt) < finishedAt ||
+          !priorReceipt ||
+          Date.parse(priorReceipt.deployedAt) >= startedAt)) ||
+      !(await current())
     )
       return blocked(stage);
     stage = 'BUILD_UNVERIFIED';
@@ -536,7 +644,7 @@ export async function inspectTrustedRecovery(
     )
       return blocked(stage);
     stage = 'FAILED_RUN_UNVERIFIED';
-    if ((await gh('/commits/main'))?.sha !== policy.failedSha) return blocked(stage);
+    if (!(await current())) return blocked(stage);
     stage = 'GATE_UNVERIFIED';
     const lastGate = await gateEvidence(
       fetcher,
@@ -552,6 +660,13 @@ export async function inspectTrustedRecovery(
       (!gate.observedAt || Math.max(now, Date.now()) - Date.parse(gate.observedAt) > maxAge)
     )
       return blocked('GATE_UNVERIFIED');
+    if (
+      repeat &&
+      (!repeatIsFresh(repeat, Math.max(now, Date.now())) ||
+        JSON.stringify((await registry.getRelease(gameId))?.recoveryPredecessor) !==
+          JSON.stringify(priorReceipt))
+    )
+      return blocked('REPEAT_RECEIPT_UNVERIFIED');
     const evidence: RecoveryEvidence = {
       gameId,
       ownerId: userId,
@@ -563,6 +678,7 @@ export async function inspectTrustedRecovery(
       artifactDigest: policy.artifactDigest,
       baseline: policy.baseline,
       gate,
+      ...(repeat && priorReceipt ? { repeat: { ...repeat, priorReceipt } } : {}),
     };
     return {
       status: 'READY_FOR_CONFIRMATION' as const,
@@ -613,6 +729,8 @@ export async function confirmTrustedRecovery(
       Math.max(now, Date.now()) - Date.parse(status.evidence.gate.observedAt) > maxAge)
   )
     throw new Error('Recovery gate attestation expired');
+  if (status.evidence.repeat && !repeatIsFresh(status.evidence.repeat, Math.max(now, Date.now())))
+    throw new Error('Recovery review expired');
   try {
     await registry.abandonUnpublishedRelease(status.evidence, confirmationDigest);
   } catch {

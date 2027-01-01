@@ -146,7 +146,7 @@ async function request(overrides = {}, claims = {}, endpoint = '/release') {
   });
 }
 
-function scenario(bad = '', previous = null) {
+function scenario(bad = '', previous = null, recoveryFloor) {
   const sourceSha = previous ? 'e'.repeat(40) : body.sourceSha;
   const marker = `${sourceSha}\n`;
   const proof = previous ? '<html>next actual asset</html>' : '<html>new actual asset</html>';
@@ -215,6 +215,7 @@ function scenario(bad = '', previous = null) {
     phase: previous ? 'DEPLOYED' : 'CREATED',
     receipt: previous,
     artifactSha: previous?.sha ?? null,
+    ...(recoveryFloor !== undefined ? { restoredRecoveryFloorSha: recoveryFloor } : {}),
   };
   let activations = 0,
     uploads = 0,
@@ -227,7 +228,8 @@ function scenario(bad = '', previous = null) {
     async getRelease() {
       return structuredClone(state);
     },
-    async beginRelease(_game, _owner, incoming, expected) {
+    async beginRelease(_game, _owner, incoming, expected, expectedFloor) {
+      assert.equal(expectedFloor, recoveryFloor);
       if (state.phase === 'RECOVERY_REQUIRED') return { status: 'RECOVERY_REQUIRED' };
       if (state.phase === 'DEPLOYING') return { status: 'IN_FLIGHT' };
       if (state.phase === 'DEPLOYED' && state.receipt.sha === incoming)
@@ -260,6 +262,7 @@ function scenario(bad = '', previous = null) {
       assert.equal(receipt.deploymentId, deploymentId);
       state.phase = 'DEPLOYED';
       state.receipt = receipt;
+      delete state.restoredRecoveryFloorSha;
       delete state.attemptId;
       delete state.pendingEvidence;
     },
@@ -270,6 +273,7 @@ function scenario(bad = '', previous = null) {
       assert.deepEqual(receipt.evidence, state.pendingEvidence);
       state.phase = 'DEPLOYED';
       state.receipt = receipt;
+      delete state.restoredRecoveryFloorSha;
       delete state.attemptId;
       delete state.pendingEvidence;
     },
@@ -313,6 +317,14 @@ function scenario(bad = '', previous = null) {
           head_repository: { id: 123 },
         });
       if (path.endsWith('/commits/main')) return Response.json({ sha: sourceSha });
+      if (recoveryFloor && path.endsWith(`/compare/${recoveryFloor}...${sourceSha}`))
+        return Response.json({
+          status: bad === 'recovery-floor-fork' ? 'diverged' : 'ahead',
+          ahead_by: 1,
+          behind_by: bad === 'recovery-floor-fork' ? 1 : 0,
+          base_commit: { sha: recoveryFloor },
+          merge_base_commit: { sha: recoveryFloor },
+        });
       if (previous && path.endsWith(`/compare/${previous.sha}...${sourceSha}`))
         return Response.json({
           status: bad === 'non-descendant' ? 'diverged' : 'ahead',
@@ -1121,4 +1133,44 @@ test('real trusted release entrypoint resolves second shard and malformed later 
   assert.equal(response.status, 403);
   assert.equal(denied.calls, 0);
   assert.equal(denied.activations, 0);
+});
+
+test('restored predecessor can release the reviewed main or verified later descendant but not a fork', async () => {
+  const first = scenario();
+  const firstResult = await handleTrustedPublisher(
+    await request(),
+    first.config,
+    first.registry,
+    first.fetcher,
+  );
+  const prior = (await firstResult.json()).receipt;
+  for (const [bad, floor, expected] of [
+    ['', 'e'.repeat(40), true],
+    ['', 'f'.repeat(40), true],
+    ['recovery-floor-fork', 'f'.repeat(40), false],
+    ['', null, false],
+  ]) {
+    const next = scenario(bad, prior, floor);
+    const read = await handleTrustedPublisher(
+      await request(next.overrides, {}, '/release/status'),
+      next.config,
+      next.registry,
+      next.fetcher,
+    );
+    assert.equal(read.status, expected ? 200 : 409, bad);
+    assert.equal(next.uploads, 0);
+    const release = await handleTrustedPublisher(
+      await request(next.overrides),
+      next.config,
+      next.registry,
+      next.fetcher,
+    );
+    assert.equal(
+      release.status,
+      expected ? 200 : 409,
+      bad + JSON.stringify(await release.clone().json()),
+    );
+    assert.equal(next.uploads, expected ? 1 : 0);
+    assert.equal(next.activations, expected ? 1 : 0);
+  }
 });

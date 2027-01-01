@@ -724,3 +724,149 @@ test('unpublished recovery CAS cannot abandon a failed successor after historica
   );
   assert.equal((await store.getRelease(evidence.gameId)).phase, 'RECOVERY_REQUIRED');
 });
+
+async function repeatRecoveryRegistry() {
+  const env = { TRUSTED_PUBLISHER_ENABLED: 'false' };
+  const { store, db } = registry(env);
+  const gameId = 'new-game';
+  const creation = await store.reserveCreation(input);
+  await store.updateCreation(creation.creationId, {
+    state: 'complete',
+    reserveStep: 'done',
+    repoStep: 'done',
+    scaffoldStep: 'done',
+    ownerStep: 'done',
+    repoId: 123,
+    error: null,
+  });
+  db.prepare(
+    "INSERT INTO games(id,name,repo,owner_id,state) VALUES ('new-game','New','progamestore-online/new-game','owner','ready')",
+  ).run();
+  const priorSha = 'a'.repeat(40);
+  const prior = {
+    sha: priorSha,
+    deploymentId: '77777777-7777-4777-8777-777777777777',
+    deployedAt: new Date(Date.now() - 60000).toISOString(),
+    source: 'automatic',
+    evidence: {
+      versionId: '66666666-6666-4666-8666-666666666666',
+      routeId: '3'.repeat(32),
+      artifactId: 40,
+      runId: 5,
+      artifactDigest: `sha256:${'4'.repeat(64)}`,
+      proofPath: 'manifest.json',
+      proofSha256: '5'.repeat(64),
+    },
+  };
+  const attempt = (await store.beginRelease(gameId, 'owner', priorSha)).attemptId;
+  await store.recordReleaseVersion(gameId, priorSha, attempt, prior.evidence);
+  await store.finishRelease(gameId, priorSha, attempt, prior);
+  const baseline = {
+    sourceSha: priorSha,
+    versionId: prior.evidence.versionId,
+    deploymentId: prior.deploymentId,
+    routeId: prior.evidence.routeId,
+    proofSha256: prior.evidence.proofSha256,
+    versions: [{ id: prior.evidence.versionId, createdOn: prior.deployedAt }],
+    deployments: [{ id: prior.deploymentId, createdOn: prior.deployedAt }],
+  };
+  const digest = (e) => `sha256:${createHash('sha256').update(JSON.stringify(e)).digest('hex')}`;
+  async function failedSuccessor(failedSha, currentMainSha, floor) {
+    const acquired = await store.beginRelease(gameId, 'owner', failedSha, prior, floor);
+    assert.equal(acquired.status, 'ACQUIRED');
+    await store.failRelease(gameId, failedSha, acquired.attemptId);
+    const repeat = {
+      currentMainSha,
+      reviewedAt: new Date(Date.now() - 1000).toISOString(),
+      expiresAt: new Date(Date.now() + 240000).toISOString(),
+    };
+    const evidence = {
+      gameId,
+      ownerId: 'owner',
+      failedSha,
+      attemptId: acquired.attemptId,
+      releaseRunId: 8,
+      buildRunId: 7,
+      artifactId: 42,
+      artifactDigest: `sha256:${'4'.repeat(64)}`,
+      baseline,
+      gate: { source: 'app', updatedAt: new Date().toISOString() },
+      repeat: { ...repeat, priorReceipt: prior },
+    };
+    env.TRUSTED_PUBLISHER_RECOVERY = JSON.stringify({
+      gameId,
+      failedSha,
+      failedJobWorkflowSha: 'e'.repeat(40),
+      releaseRunId: evidence.releaseRunId,
+      buildRunId: evidence.buildRunId,
+      artifactId: evidence.artifactId,
+      artifactDigest: evidence.artifactDigest,
+      baseline,
+      repeat,
+    });
+    return evidence;
+  }
+  return { store, db, gameId, prior, digest, failedSuccessor };
+}
+test('repeat abandonment restores exact recorded predecessor, preserves history and fences the next reviewed source', async () => {
+  const { store, db, gameId, prior, digest, failedSuccessor } = await repeatRecoveryRegistry();
+  const evidence = await failedSuccessor('b'.repeat(40), 'c'.repeat(40));
+  const history = db.prepare('SELECT * FROM trusted_release_history').get();
+  assert.deepEqual((await store.getRelease(gameId)).recoveryPredecessor, prior);
+  await store.abandonUnpublishedRelease(evidence, digest(evidence));
+  const restored = await store.getRelease(gameId);
+  assert.equal(restored.phase, 'DEPLOYED');
+  assert.deepEqual(restored.receipt, prior);
+  assert.equal(restored.restoredRecoveryFloorSha, 'c'.repeat(40));
+  assert.equal((await store.beginRelease(gameId, 'owner', prior.sha)).status, 'CONFLICT');
+  assert.deepEqual(db.prepare('SELECT * FROM trusted_release_history').get(), history);
+  assert.equal(
+    (await store.beginRelease(gameId, 'owner', 'b'.repeat(40), prior, 'c'.repeat(40))).status,
+    'CONFLICT',
+  );
+  assert.equal(
+    (await store.beginRelease(gameId, 'owner', 'c'.repeat(40), prior)).status,
+    'CONFLICT',
+  );
+  assert.equal(
+    (await store.beginRelease(gameId, 'owner', 'c'.repeat(40), prior, 'd'.repeat(40))).status,
+    'CONFLICT',
+  );
+  await assert.rejects(store.abandonUnpublishedRelease(evidence, digest(evidence)));
+  const second = await failedSuccessor('c'.repeat(40), 'd'.repeat(40), 'c'.repeat(40));
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM trusted_release_retry_links').get().n, 1);
+  await store.abandonUnpublishedRelease(second, digest(second));
+  assert.deepEqual((await store.getRelease(gameId)).receipt, prior);
+  assert.equal((await store.getRelease(gameId)).restoredRecoveryFloorSha, 'd'.repeat(40));
+  assert.deepEqual(db.prepare('SELECT * FROM trusted_release_history').get(), history);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM trusted_release_abandonments').get().n, 2);
+  assert.equal(
+    (await store.beginRelease(gameId, 'owner', 'c'.repeat(40), prior, 'd'.repeat(40))).status,
+    'CONFLICT',
+  );
+  assert.equal(
+    (await store.beginRelease(gameId, 'owner', 'e'.repeat(40), prior, 'd'.repeat(40))).status,
+    'ACQUIRED',
+  );
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM trusted_release_retry_links').get().n, 2);
+});
+test('repeat abandonment fails atomically on forged history/receipt or failed audit insertion', async () => {
+  for (const bad of ['receipt', 'history-link', 'audit-trigger']) {
+    const { store, db, gameId, prior, digest, failedSuccessor } = await repeatRecoveryRegistry();
+    const evidence = await failedSuccessor('b'.repeat(40), 'c'.repeat(40));
+    if (bad === 'receipt')
+      evidence.repeat.priorReceipt = { ...prior, evidence: { ...prior.evidence, artifactId: 999 } };
+    if (bad === 'history-link')
+      db.prepare('UPDATE trusted_release_history SET successor_attempt_id = ?').run(
+        '55555555-5555-4555-8555-555555555555',
+      );
+    if (bad === 'audit-trigger')
+      db.exec(
+        "CREATE TRIGGER reject_audit BEFORE INSERT ON trusted_release_abandonments BEGIN SELECT RAISE(ABORT,'audit blocked'); END;",
+      );
+    await assert.rejects(store.abandonUnpublishedRelease(evidence, digest(evidence)));
+    assert.equal((await store.getRelease(gameId)).phase, 'RECOVERY_REQUIRED', bad);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM trusted_release_abandonments').get().n, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM trusted_release_history').get().n, 1);
+  }
+});

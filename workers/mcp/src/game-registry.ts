@@ -26,7 +26,12 @@ import {
 } from './legacy-adoption-policy.js';
 import type { Template } from './scaffold.js';
 import { loadRegistration } from './trusted-publisher.js';
-import { type RecoveryEvidence, recoveryPolicy } from './trusted-recovery.js';
+import {
+  exactRecoveryReceipt,
+  type RecoveryEvidence,
+  recoveryPolicy,
+  repeatIsFresh,
+} from './trusted-recovery.js';
 import type { ReleaseEvidence, ReleaseReceipt, ReleaseState } from './trusted-release.js';
 
 export interface GameRecord extends Record<string, string | null> {
@@ -100,6 +105,12 @@ export class GameRegistry extends DurableObject {
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS trusted_release_history (
       game_id TEXT NOT NULL, source_sha TEXT NOT NULL, receipt TEXT NOT NULL,
       successor_attempt_id TEXT NOT NULL, PRIMARY KEY(game_id, source_sha)
+    )`);
+    // Additional successor links are immutable; the original history row and its
+    // first successor stay intact when a reviewed unpublished retry is abandoned.
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS trusted_release_retry_links (
+      attempt_id TEXT PRIMARY KEY, game_id TEXT NOT NULL, predecessor_sha TEXT NOT NULL,
+      successor_sha TEXT NOT NULL
     )`);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS trusted_release_abandonments (
       attempt_id TEXT PRIMARY KEY, game_id TEXT NOT NULL, failed_sha TEXT NOT NULL,
@@ -505,6 +516,96 @@ export class GameRegistry extends DurableObject {
     if (!rows.length) throw new Error('Unknown creation');
   }
 
+  private recoveryPredecessor(
+    gameId: string,
+    failedSha: string,
+    attemptId: string,
+  ): ReleaseReceipt | null {
+    const rows = this.ctx.storage.sql
+      .exec<{ sourceSha: string; receipt: string }>(
+        `SELECT h.source_sha AS sourceSha, h.receipt FROM trusted_release_history h
+      WHERE h.game_id = ? AND (h.successor_attempt_id = ? OR EXISTS (
+        SELECT 1 FROM trusted_release_retry_links l WHERE l.attempt_id = ?
+        AND l.game_id = h.game_id AND l.predecessor_sha = h.source_sha AND l.successor_sha = ?))`,
+        gameId,
+        attemptId,
+        attemptId,
+        failedSha,
+      )
+      .toArray();
+    if (rows.length !== 1) return null;
+    try {
+      const receipt = JSON.parse(rows[0].receipt) as ReleaseReceipt;
+      return receipt.sha === rows[0].sourceSha && receipt.sha !== failedSha && receipt.evidence
+        ? receipt
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** A restored current receipt may acquire a fresh successor only when all
+   * prior successor links have exact immutable abandonment audits. */
+  private restoredRecoveryFloor(
+    gameId: string,
+    ownerId: string,
+    receipt: ReleaseReceipt,
+  ): string | null | undefined {
+    const sql = this.ctx.storage.sql;
+    const history = sql
+      .exec<{ receipt: string; attemptId: string }>(
+        'SELECT receipt, successor_attempt_id AS attemptId FROM trusted_release_history WHERE game_id = ? AND source_sha = ?',
+        gameId,
+        receipt.sha,
+      )
+      .toArray()[0];
+    if (!history) return undefined;
+    if (history.receipt !== JSON.stringify(receipt)) return null;
+    const retryLinks = sql
+      .exec<{ attemptId: string; successorSha: string }>(
+        'SELECT attempt_id AS attemptId, successor_sha AS successorSha FROM trusted_release_retry_links WHERE game_id = ? AND predecessor_sha = ? ORDER BY rowid',
+        gameId,
+        receipt.sha,
+      )
+      .toArray();
+    let floor: string | null = null;
+    for (const link of [{ attemptId: history.attemptId, successorSha: null }, ...retryLinks]) {
+      const abandonment = sql
+        .exec<{ evidence: string; failedSha: string; ownerId: string }>(
+          'SELECT evidence, failed_sha AS failedSha, owner_id AS ownerId FROM trusted_release_abandonments WHERE attempt_id = ? AND game_id = ?',
+          link.attemptId,
+          gameId,
+        )
+        .toArray()[0];
+      if (
+        !abandonment ||
+        abandonment.ownerId !== ownerId ||
+        (link.successorSha !== null && link.successorSha !== abandonment.failedSha)
+      )
+        return null;
+      try {
+        const evidence = JSON.parse(abandonment.evidence) as RecoveryEvidence;
+        if (
+          evidence.gameId !== gameId ||
+          evidence.ownerId !== ownerId ||
+          evidence.attemptId !== link.attemptId ||
+          evidence.failedSha !== abandonment.failedSha ||
+          !evidence.repeat ||
+          !exactRecoveryReceipt(evidence.repeat.priorReceipt, evidence.baseline) ||
+          JSON.stringify(evidence.repeat.priorReceipt) !== history.receipt ||
+          !/^[a-f0-9]{40}$/.test(evidence.repeat.currentMainSha) ||
+          evidence.repeat.currentMainSha === evidence.failedSha ||
+          evidence.repeat.currentMainSha === receipt.sha
+        )
+          return null;
+        floor = evidence.repeat.currentMainSha;
+      } catch {
+        return null;
+      }
+    }
+    return floor;
+  }
+
   async getRelease(gameId: string): Promise<ReleaseState | null> {
     const row = this.ctx.storage.sql
       .exec<{
@@ -548,6 +649,12 @@ export class GameRegistry extends DurableObject {
       ...row,
       receipt,
       hasPriorReceipt: row.priorReceipt === 1,
+      ...(row.phase === 'RECOVERY_REQUIRED' && row.attemptId && row.artifactSha
+        ? { recoveryPredecessor: this.recoveryPredecessor(gameId, row.artifactSha, row.attemptId) }
+        : {}),
+      ...(receipt
+        ? { restoredRecoveryFloorSha: this.restoredRecoveryFloor(gameId, row.ownerId, receipt) }
+        : {}),
       pendingEvidence: row.pendingEvidence ? JSON.parse(row.pendingEvidence) : null,
     };
   }
@@ -557,6 +664,7 @@ export class GameRegistry extends DurableObject {
     ownerId: string,
     sha: string,
     expectedPrevious?: ReleaseReceipt,
+    expectedRecoveryFloorSha?: string | null,
   ): Promise<ReleaseAcquisitionResult> {
     const target = await this.getRelease(gameId);
     if (!target || target.ownerId !== ownerId) throw new Error('Release target not allowed');
@@ -607,17 +715,18 @@ export class GameRegistry extends DurableObject {
         current.sha === sha &&
         current.deploymentId &&
         current.deployedAt
-      )
-        return {
-          status: 'COMPLETED',
-          receipt: {
-            sha,
-            deploymentId: current.deploymentId,
-            deployedAt: current.deployedAt,
-            source: 'automatic',
-            ...(current.evidence ? { evidence: JSON.parse(current.evidence) } : {}),
-          },
+      ) {
+        const receipt: ReleaseReceipt = {
+          sha,
+          deploymentId: current.deploymentId,
+          deployedAt: current.deployedAt,
+          source: 'automatic',
+          ...(current.evidence ? { evidence: JSON.parse(current.evidence) } : {}),
         };
+        if (this.restoredRecoveryFloor(gameId, ownerId, receipt) !== undefined)
+          return { status: 'CONFLICT', existingPhase: 'HISTORICAL' };
+        return { status: 'COMPLETED', receipt };
+      }
       if (current?.phase === 'DEPLOYING' && current.sha !== sha)
         return { status: 'CONFLICT', existingPhase: current.phase };
       if (
@@ -655,14 +764,31 @@ export class GameRegistry extends DurableObject {
           JSON.stringify(expectedPrevious.evidence) !== current.evidence
         )
           return { status: 'CONFLICT', existingPhase: current.phase };
-        sql.exec(
-          'INSERT INTO trusted_release_history(game_id, source_sha, receipt, successor_attempt_id) VALUES (?, ?, ?, ?)',
-          gameId,
-          current.sha,
-          JSON.stringify(expectedPrevious),
-          attemptId,
-        );
-      } else if (expectedPrevious || (current && current.phase !== 'CREATED')) {
+        const floor = this.restoredRecoveryFloor(gameId, ownerId, expectedPrevious);
+        if (floor === null || floor !== expectedRecoveryFloorSha)
+          return { status: 'CONFLICT', existingPhase: 'HISTORICAL' };
+        if (floor === undefined) {
+          sql.exec(
+            'INSERT INTO trusted_release_history(game_id, source_sha, receipt, successor_attempt_id) VALUES (?, ?, ?, ?)',
+            gameId,
+            current.sha,
+            JSON.stringify(expectedPrevious),
+            attemptId,
+          );
+        } else {
+          sql.exec(
+            'INSERT INTO trusted_release_retry_links(attempt_id, game_id, predecessor_sha, successor_sha) VALUES (?, ?, ?, ?)',
+            attemptId,
+            gameId,
+            current.sha,
+            sha,
+          );
+        }
+      } else if (
+        expectedPrevious ||
+        expectedRecoveryFloorSha !== undefined ||
+        (current && current.phase !== 'CREATED')
+      ) {
         return { status: 'CONFLICT', existingPhase: current?.phase ?? 'CREATED' };
       }
       const row = sql
@@ -815,6 +941,14 @@ export class GameRegistry extends DurableObject {
       policy.artifactId !== evidence.artifactId ||
       policy.artifactDigest !== evidence.artifactDigest ||
       JSON.stringify(policy.baseline) !== JSON.stringify(evidence.baseline) ||
+      Boolean(policy.repeat) !== Boolean(evidence.repeat) ||
+      (policy.repeat &&
+        (!evidence.repeat ||
+          policy.repeat.currentMainSha !== evidence.repeat.currentMainSha ||
+          policy.repeat.reviewedAt !== evidence.repeat.reviewedAt ||
+          policy.repeat.expiresAt !== evidence.repeat.expiresAt ||
+          !repeatIsFresh(policy.repeat, Date.now()) ||
+          !exactRecoveryReceipt(evidence.repeat.priorReceipt, evidence.baseline))) ||
       !evidence.ownerId ||
       !/^[a-f0-9]{40}$/.test(evidence.failedSha) ||
       !/^[0-9a-f-]{36}$/i.test(evidence.attemptId) ||
@@ -837,21 +971,53 @@ export class GameRegistry extends DurableObject {
     } else if (evidence.gate.source !== 'app') throw new Error('Recovery gate unverified');
     this.ctx.storage.transactionSync(() => {
       const sql = this.ctx.storage.sql;
-      const rows = sql
-        .exec(
-          `UPDATE trusted_releases SET phase = 'CREATED', artifact_sha = NULL, attempt_id = NULL, error = NULL
+      const repeat = evidence.repeat;
+      const prior = repeat
+        ? this.recoveryPredecessor(evidence.gameId, evidence.failedSha, evidence.attemptId)
+        : null;
+      if (
+        repeat &&
+        (!prior ||
+          JSON.stringify(prior) !== JSON.stringify(repeat.priorReceipt) ||
+          !exactRecoveryReceipt(prior, evidence.baseline) ||
+          !repeatIsFresh(repeat, Date.now()))
+      )
+        throw new Error('Recovery state changed');
+      const rows =
+        repeat && prior?.evidence
+          ? sql
+              .exec(
+                `UPDATE trusted_releases SET phase = 'DEPLOYED', artifact_sha = ?, deployment_id = ?, deployed_at = ?, evidence = ?, attempt_id = NULL, error = NULL
+          WHERE game_id = ? AND phase = 'RECOVERY_REQUIRED' AND attempt_id = ? AND artifact_sha = ?
+          AND pending_evidence IS NULL AND evidence IS NULL AND deployment_id IS NULL AND deployed_at IS NULL AND lease_expires_at IS NULL
+          AND error = 'Provider reconciliation required'
+          AND EXISTS (SELECT 1 FROM creations c JOIN games g ON g.id = c.game_id AND g.owner_id = c.owner_id WHERE c.game_id = trusted_releases.game_id AND c.owner_id = ? AND c.owner_step IN ('done','already') AND c.repo_id IS NOT NULL)
+          RETURNING game_id`,
+                prior.sha,
+                prior.deploymentId,
+                prior.deployedAt,
+                JSON.stringify(prior.evidence),
+                evidence.gameId,
+                evidence.attemptId,
+                evidence.failedSha,
+                evidence.ownerId,
+              )
+              .toArray()
+          : sql
+              .exec(
+                `UPDATE trusted_releases SET phase = 'CREATED', artifact_sha = NULL, attempt_id = NULL, error = NULL
         WHERE game_id = ? AND phase = 'RECOVERY_REQUIRED' AND attempt_id = ? AND artifact_sha = ?
           AND pending_evidence IS NULL AND evidence IS NULL AND deployment_id IS NULL AND deployed_at IS NULL AND lease_expires_at IS NULL
           AND error = 'Provider reconciliation required'
           AND NOT EXISTS (SELECT 1 FROM trusted_release_history h WHERE h.game_id=trusted_releases.game_id)
           AND EXISTS (SELECT 1 FROM creations c JOIN games g ON g.id = c.game_id AND g.owner_id = c.owner_id WHERE c.game_id = trusted_releases.game_id AND c.owner_id = ? AND c.owner_step IN ('done','already') AND c.repo_id IS NOT NULL)
         RETURNING game_id`,
-          evidence.gameId,
-          evidence.attemptId,
-          evidence.failedSha,
-          evidence.ownerId,
-        )
-        .toArray();
+                evidence.gameId,
+                evidence.attemptId,
+                evidence.failedSha,
+                evidence.ownerId,
+              )
+              .toArray();
       if (rows.length !== 1) throw new Error('Recovery state changed');
       // A duplicate or failed audit insert rolls the CAS back in the same transaction.
       sql
@@ -865,6 +1031,13 @@ export class GameRegistry extends DurableObject {
           encoded,
         )
         .toArray();
+      if (
+        repeat &&
+        prior &&
+        this.restoredRecoveryFloor(evidence.gameId, evidence.ownerId, prior) !==
+          repeat.currentMainSha
+      )
+        throw new Error('Recovery state changed');
     });
   }
 

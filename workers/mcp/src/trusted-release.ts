@@ -123,6 +123,8 @@ export interface ReleaseState extends ReleaseTarget {
   leaseExpiresAt?: number | null;
   pendingEvidence?: ReleaseEvidence | null;
   hasPriorReceipt?: boolean;
+  recoveryPredecessor?: ReleaseReceipt | null;
+  restoredRecoveryFloorSha?: string | null;
 }
 export interface ReleaseStore {
   getRelease(gameId: string): Promise<ReleaseState | null>;
@@ -131,6 +133,7 @@ export interface ReleaseStore {
     ownerId: string,
     sha: string,
     expectedPrevious?: ReleaseReceipt,
+    expectedRecoveryFloorSha?: string | null,
   ): Promise<ReleaseAcquisitionResult>;
   finishRelease(
     gameId: string,

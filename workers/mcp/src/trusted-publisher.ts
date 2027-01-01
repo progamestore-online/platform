@@ -538,6 +538,7 @@ export async function handleTrustedPublisher(
     const statusOnly = pathname === '/release/status';
     stage = 'STATUS_READBACK';
     let previous: ReleaseReceipt | undefined;
+    const recoveryFloor = target.restoredRecoveryFloorSha;
     if (target.phase === 'DEPLOYED') {
       if (
         !target.receipt ||
@@ -546,6 +547,16 @@ export async function handleTrustedPublisher(
         target.leaseExpiresAt ||
         target.pendingEvidence ||
         target.error
+      )
+        return json(409, { status: 'RECOVERY_REQUIRED' });
+      // After an exact repeat abandonment, only the reviewed replacement main
+      // or one of its verified descendants may become the next generation.
+      if (
+        recoveryFloor === null ||
+        (recoveryFloor !== undefined &&
+          (recoveryFloor === target.receipt.sha ||
+            (recoveryFloor !== parsed.sourceSha &&
+              !(await verifyDescendant(repo, token, recoveryFloor, parsed.sourceSha, fetcher)))))
       )
         return json(409, { status: 'RECOVERY_REQUIRED' });
       if (target.receipt.sha === parsed.sourceSha)
@@ -630,7 +641,8 @@ export async function handleTrustedPublisher(
       if (
         !previous ||
         latest?.phase !== 'DEPLOYED' ||
-        JSON.stringify(latest.receipt) !== JSON.stringify(previous)
+        JSON.stringify(latest.receipt) !== JSON.stringify(previous) ||
+        latest.restoredRecoveryFloorSha !== recoveryFloor
       )
         return json(409, { status: 'CONFLICT' });
       return json(200, {
@@ -649,6 +661,7 @@ export async function handleTrustedPublisher(
       target.ownerId,
       parsed.sourceSha,
       previous,
+      recoveryFloor,
     );
     if (acquisition.status === 'COMPLETED')
       return (await verifyLiveReceipt(acquisition.receipt, provider, parsed, registration))

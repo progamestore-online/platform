@@ -128,7 +128,8 @@ const basePolicy = {
   baseline: { sourceSha: priorSha, versionId, deploymentId, routeId, proofSha256: hash(proof) },
   gateAttestation: { gameId, releaseRunId: 8, value: 'false', observedAt, updatedAt },
 };
-async function scenario(bad = '', generalized = false) {
+const reviewedMain = 'f'.repeat(40);
+async function scenario(bad = '', generalized = false, repeat = false) {
   const gameId = generalized ? 'canvas-club' : 'jade-arena',
     repo = `progamestore-online/${gameId}`;
   const registration = structuredClone(jadeRegistration);
@@ -170,7 +171,7 @@ async function scenario(bad = '', generalized = false) {
   if (generalized) {
     confPolicy.gameId = gameId;
     confPolicy.gateAttestation.gameId = gameId;
-    confPolicy.baseline.proofSha256 = null;
+    if (!repeat) confPolicy.baseline.proofSha256 = null;
     confPolicy.baseline.versions = [
       { id: versionId, createdOn },
       { id: olderVersion, createdOn: olderCreated },
@@ -180,6 +181,28 @@ async function scenario(bad = '', generalized = false) {
       { id: olderDeployment, createdOn: olderCreated },
     ];
     if (bad === 'missing-history') delete confPolicy.baseline.versions;
+  }
+  const priorReceipt = {
+    sha: priorSha,
+    deploymentId,
+    deployedAt: createdOn,
+    source: 'automatic',
+    evidence: {
+      versionId,
+      routeId,
+      artifactId: 34,
+      runId: 30,
+      artifactDigest: `sha256:${'a'.repeat(64)}`,
+      proofPath: registration.proofPath,
+      proofSha256: hash(proof),
+    },
+  };
+  if (repeat) {
+    confPolicy.repeat = {
+      currentMainSha: reviewedMain,
+      reviewedAt: new Date(now - (bad === 'repeat-expired' ? 400000 : 2000)).toISOString(),
+      expiresAt: new Date(now + (bad === 'repeat-expired' ? -150000 : 240000)).toISOString(),
+    };
   }
   if (bad === 'stale')
     confPolicy.gateAttestation.observedAt = new Date(now - 6 * 60_000).toISOString();
@@ -206,12 +229,19 @@ async function scenario(bad = '', generalized = false) {
     attemptId,
     leaseExpiresAt: null,
     receipt: null,
-    hasPriorReceipt: bad === 'prior-receipt',
+    hasPriorReceipt: repeat || bad === 'prior-receipt',
+    ...(repeat ? { recoveryPredecessor: bad === 'repeat-missing' ? null : priorReceipt } : {}),
     pendingEvidence: bad === 'pending' ? { versionId } : null,
   };
+  if (repeat && bad === 'repeat-tamper') priorReceipt.evidence.proofSha256 = '2'.repeat(64);
+  let registryReads = 0;
   const registry = {
     async getRelease() {
-      return structuredClone(state);
+      registryReads++;
+      const result = structuredClone(state);
+      if (repeat && bad === 'repeat-receipt-drift' && registryReads > 1)
+        result.recoveryPredecessor.evidence.artifactId++;
+      return result;
     },
     async abandonUnpublishedRelease(e, d) {
       abandonCalls++;
@@ -219,7 +249,7 @@ async function scenario(bad = '', generalized = false) {
       assert.equal(e.failedSha, failedSha);
       assert.match(d, /^sha256:[a-f0-9]{64}$/);
       if (bad === 'cas') throw Error('CAS changed');
-      state.phase = 'CREATED';
+      state.phase = repeat ? 'DEPLOYED' : 'CREATED';
     },
   };
   const fetcher = async (url, init = {}) => {
@@ -274,7 +304,19 @@ async function scenario(bad = '', generalized = false) {
           ],
         });
       if (p.endsWith('/commits/main'))
-        return Response.json({ sha: bad === 'new-main' ? priorSha : failedSha });
+        return Response.json({
+          sha: bad === 'new-main' ? priorSha : repeat ? reviewedMain : failedSha,
+        });
+      if (repeat && p.includes('/compare/')) {
+        const base = p.split('/compare/')[1].split('...')[0];
+        return Response.json({
+          status: bad === 'repeat-fork' ? 'diverged' : 'ahead',
+          ahead_by: 1,
+          behind_by: bad === 'repeat-fork' ? 1 : 0,
+          base_commit: { sha: base },
+          merge_base_commit: { sha: base },
+        });
+      }
       if (p.endsWith('/actions/runs/7'))
         return Response.json({
           ...run,
@@ -346,7 +388,7 @@ async function scenario(bad = '', generalized = false) {
       assert.equal(init.headers.Authorization, undefined);
       if (p === '/pgs-build-id.txt') return new Response(bad === 'marker' ? failedSha : priorSha);
       if (p === '/manifest.json')
-        return generalized && bad !== 'proof'
+        return generalized && !repeat && bad !== 'proof'
           ? new Response(null, { status: 404 })
           : new Response(bad === 'proof' ? 'different' : proof);
     }
@@ -649,4 +691,60 @@ test('recovery inspects exact reviewed second-shard target but never partially r
   );
   assert.equal(s.abandonCalls, 0);
   assert.equal(s.r2Writes, 0);
+});
+
+test('repeat recovery requires exact previous receipt, reviewed newer main, ancestry and explicit confirmation', async () => {
+  const s = await scenario('', true, true);
+  const result = await inspectTrustedRecovery(
+    s.config,
+    s.registry,
+    owner,
+    'canvas-club',
+    s.fetcher,
+    now,
+  );
+  assert.equal(result.status, 'READY_FOR_CONFIRMATION', JSON.stringify(result));
+  assert.equal(result.evidence.repeat.currentMainSha, reviewedMain);
+  assert.deepEqual(result.evidence.repeat.priorReceipt, s.state.recoveryPredecessor);
+  assert.equal(s.abandonCalls, 0);
+  await confirmTrustedRecovery(
+    s.config,
+    s.registry,
+    owner,
+    'canvas-club',
+    result.confirmationDigest,
+    true,
+    s.fetcher,
+    now,
+  );
+  assert.equal(s.abandonCalls, 1);
+  assert.equal(s.r2Writes, 0);
+});
+test('repeat recovery fails closed on prior receipt drift, expired review, unrelated main and unverified terminal baseline', async () => {
+  for (const [bad, blocker] of [
+    ['repeat-missing', 'REPEAT_RECEIPT_UNVERIFIED'],
+    ['repeat-tamper', 'REPEAT_RECEIPT_UNVERIFIED'],
+    ['repeat-expired', 'REPEAT_RECEIPT_UNVERIFIED'],
+    ['repeat-receipt-drift', 'REPEAT_RECEIPT_UNVERIFIED'],
+    ['repeat-fork', 'FAILED_RUN_UNVERIFIED'],
+    ['new-main', 'FAILED_RUN_UNVERIFIED'],
+    ['not-terminal', 'FAILED_RUN_UNVERIFIED'],
+    ['pending', 'NOT_UNPUBLISHED_FAILED_ATTEMPT'],
+    ['history-id-drift', 'HISTORY_UNVERIFIED'],
+    ['missing-staged', 'STAGED_ARTIFACT_UNVERIFIED'],
+  ]) {
+    const s = await scenario(bad, true, true);
+    const result = await inspectTrustedRecovery(
+      s.config,
+      s.registry,
+      owner,
+      'canvas-club',
+      s.fetcher,
+      now,
+    );
+    assert.equal(result.status, 'BLOCKED', bad);
+    assert.deepEqual(result.blockers, [blocker], bad);
+    assert.equal(s.abandonCalls, 0);
+    assert.equal(s.r2Writes, 0);
+  }
 });
