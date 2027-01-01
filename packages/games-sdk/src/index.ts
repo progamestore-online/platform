@@ -14,6 +14,23 @@
  */
 
 export {
+  createSharedAssetCatalogueClient,
+  SHARED_ASSET_ENDPOINT,
+  type SharedAsset,
+  type SharedAssetCatalogueClient,
+  type SharedAssetCatalogueOptions,
+  type SharedAssetContent,
+  type SharedAssetFilter,
+  type SharedAssetGeometry,
+  type SharedAssetManifest,
+  type SharedAssetPage,
+  type SharedAssetPin,
+  type SharedAssetRead,
+  type SharedAssetSummary,
+  type SharedAssetType,
+  sharedAssetPin,
+} from './assets.js';
+export {
   type CommunityFilter,
   type CommunityPage,
   type CommunityPost,

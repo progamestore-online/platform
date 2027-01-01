@@ -46,3 +46,33 @@ The package also exports the component prop types `GameShellProps`, `GameTopbarP
 ### Installed-app status bar
 
 `GameShell` displays the game name and current host in installed PWAs. Pass `gameName="My Game"` (otherwise the document title is used); `statusBar={false}` opts out. In browser tabs and touch landscape it is hidden. The footer owns the bottom safe area while visible; otherwise the shell retains its usual inset. Games using `handlesBottomInset` keep control by default. Opting in with `statusBar` requires the game to avoid adding its own inset while the footer is visible.
+
+## Shared asset catalogue (disabled-by-default pilot)
+
+The read-only SDK client is a prospective integration for the owner-reviewed PGS shared asset catalogue. It does not publish assets or enable the platform pilot. After the game and platform are explicitly admitted, use the fixed public catalogue endpoint via the typed client:
+
+```ts
+import { createSharedAssetCatalogueClient, sharedAssetPin } from '@progamestore/games';
+
+// Default: false. Set only through a reviewed game release configuration.
+const catalogue = createSharedAssetCatalogueClient({ enabled: reviewedCatalogueEnabled });
+const page = await catalogue.list({ type: 'vehicle' });
+if (page.status === 'ok') {
+  const summary = page.value.assets[0];
+  const pin = sharedAssetPin(summary);
+  if (pin) {
+    // Store this pin with the game's own local placement rather than a copy
+    // of the model or a mutable "latest" reference.
+    const result = await catalogue.get(pin);
+    if (result.status === 'ok' || result.status === 'cached') {
+      renderValidatedGeometry(result.value.manifest.content);
+    } else {
+      renderExistingGameLocalAsset();
+    }
+  }
+}
+```
+
+The client reads only `https://mcp.progamestore.online/v1/assets`, without cookies, authorization, an arbitrary endpoint override, or a redirect. It requires an exact asset ID, revision and recomputed SHA-256 manifest digest, validates the complete v1 public geometry, and rejects private owner identifiers, unsupported content and excessive responses. The only offline fallback is the same previously verified pin on a transient transport/server failure, in a 12-entry / 2 MiB in-memory cache for at most 24 hours. Explicit missing/disabled or forbidden responses and integrity failures invalidate the client cache and outstanding reads, so no other cached pin masks a possible policy change. `clearCache()` prevents even an existing in-flight read from repopulating an abandoned cache. Retired assets are excluded from discovery, but their immutable exact published revisions remain readable when allowed by the platform.
+
+The game controls local placement, animation, physics, entitlement and rendering. Keep the `SharedAssetPin` exactly as published; never auto-upgrade saved looks, posts or placed objects to a newer revision. Existing game-local assets and private authoring drafts remain unchanged. See [the platform pilot contract](../../docs/shared-asset-consumer-pilot.md) for the server-only Venue Studio authoring boundary and adoption requirements. No SDK publish method or client credential exists.
