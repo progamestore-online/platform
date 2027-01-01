@@ -1,0 +1,138 @@
+import { z } from 'zod';
+
+const slug = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/;
+const sourceId = /^[a-zA-Z0-9_-]{1,80}$/;
+const path = z
+  .string()
+  .max(1024)
+  .refine(
+    (value) =>
+      /^\/(?!\/)/.test(value) &&
+      !value.includes('\\') &&
+      [...value].every((character) => character.charCodeAt(0) > 32),
+  );
+const postInput = z
+  .object({
+    sourceId: z.string().regex(sourceId),
+    topic: z.string().regex(slug),
+    text: z.string().trim().min(1).max(500),
+    author: z.string().trim().min(1).max(48).optional(),
+    path,
+    previewPath: path.optional(),
+  })
+  .strict();
+
+export const communityPath = '/v1/community/posts';
+export type ShareInput = z.infer<typeof postInput>;
+export type CommunityPost = Omit<ShareInput, 'path' | 'previewPath'> & {
+  id: number;
+  game: string;
+  gameName: string;
+  url: string;
+  previewUrl?: string;
+  postedAt: string;
+};
+
+export interface CommunityStorage {
+  list(filter: { game?: string; topic?: string; before?: number }): Promise<{
+    posts: CommunityPost[];
+    next: number | null;
+  }>;
+  add(game: string, gameName: string, post: ShareInput): Promise<CommunityPost | null>;
+  remove(game: string, id: string): Promise<void>;
+}
+
+interface CommunityOptions {
+  writers?: string;
+  disabled?: boolean;
+  game(id: string): Promise<{ name: string; state: string } | null>;
+  storage: CommunityStorage;
+}
+
+function response(value: unknown, status = 200, publicRead = false) {
+  return Response.json(value, {
+    status,
+    headers: {
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      ...(publicRead ? { 'Access-Control-Allow-Origin': '*' } : {}),
+    },
+  });
+}
+
+async function isWriter(game: string, config: string | undefined, authorization: string | null) {
+  if (!config || !authorization?.startsWith('Bearer ')) return false;
+  try {
+    const keys: unknown = JSON.parse(config);
+    if (!keys || typeof keys !== 'object' || !Object.hasOwn(keys, game)) return false;
+    const secret = (keys as Record<string, unknown>)[game];
+    if (typeof secret !== 'string' || secret.length < 32) return false;
+    const encoder = new TextEncoder();
+    const supplied = encoder.encode(authorization.slice(7));
+    const expected = encoder.encode(secret);
+    if (supplied.length !== expected.length) return false;
+    const algorithm = { name: 'HMAC', hash: 'SHA-256' };
+    const [candidate, current] = await Promise.all([
+      crypto.subtle.importKey('raw', supplied, algorithm, false, ['sign']),
+      crypto.subtle.importKey('raw', expected, algorithm, false, ['verify']),
+    ]);
+    const statement = encoder.encode('ProGameStore community writer');
+    const signature = await crypto.subtle.sign('HMAC', candidate, statement);
+    return await crypto.subtle.verify('HMAC', current, signature, statement);
+  } catch {
+    return false;
+  }
+}
+
+export async function handleCommunity(request: Request, options: CommunityOptions) {
+  const url = new URL(request.url);
+  const game = url.searchParams.get('game') ?? undefined;
+  if (request.method === 'GET') {
+    const topic = url.searchParams.get('topic') ?? undefined;
+    const cursor = url.searchParams.get('before');
+    const before = cursor ? Number(cursor) : undefined;
+    if (
+      (game !== undefined && !slug.test(game)) ||
+      (topic !== undefined && !slug.test(topic)) ||
+      (cursor !== null && (!before || !Number.isSafeInteger(before) || before < 1))
+    )
+      return response({ error: 'Invalid feed filter' }, 400, true);
+    try {
+      return response(await options.storage.list({ game, topic, before }), 200, true);
+    } catch {
+      return response({ error: 'Feed unavailable' }, 503, true);
+    }
+  }
+
+  if (request.method !== 'POST' && request.method !== 'DELETE') {
+    return response({ error: 'Method not allowed' }, 405);
+  }
+  if (options.disabled) return response({ error: 'Publishing is disabled' }, 503);
+  if (
+    !game ||
+    !slug.test(game) ||
+    !(await isWriter(game, options.writers, request.headers.get('Authorization')))
+  ) {
+    return response({ error: 'Game publisher authorization required' }, 403);
+  }
+  try {
+    const record = await options.game(game);
+    if (!record || !['ready', 'published', 'unknown'].includes(record.state)) {
+      return response({ error: 'Game is not registered' }, 403);
+    }
+    if (request.method === 'DELETE') {
+      const id = url.searchParams.get('id');
+      if (!id || !sourceId.test(id)) return response({ error: 'Invalid post id' }, 400);
+      await options.storage.remove(game, id);
+      return response({ removed: true });
+    }
+    const input = postInput.safeParse(await request.json().catch(() => null));
+    if (!input.success) return response({ error: 'Invalid post' }, 400);
+    const saved = await options.storage.add(game, record.name, input.data);
+    return saved
+      ? response({ post: saved }, 201)
+      : response({ error: 'This post has been removed' }, 409);
+  } catch {
+    return response({ error: 'Feed unavailable' }, 503);
+  }
+}

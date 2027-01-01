@@ -1,6 +1,7 @@
 // Adapted from freegamestore-online/platform workers/mcp at 7e9e556130495e19bad34c2917dd598b7e154fc2 (MIT).
 
 import type { OAuthHelpers } from '@cloudflare/workers-oauth-provider';
+import type { CommunityFeed } from '../community-feed.js';
 import type { GameRegistry } from '../game-registry.js';
 import type { GitHubCredentialEnv } from '../github-app.js';
 import type { GuardEnv } from '../guards.js';
@@ -13,6 +14,8 @@ export interface Env extends GuardEnv, GitHubCredentialEnv {
   OAUTH_PROVIDER: OAuthHelpers;
   MCP_OBJECT: DurableObjectNamespace;
   GAME_REGISTRY: DurableObjectNamespace<GameRegistry>;
+  COMMUNITY_FEED: DurableObjectNamespace<CommunityFeed>;
+  COMMUNITY_WRITERS?: string;
   MCP_READ_ONLY?: string;
   MCP_CREATOR_IDS?: string;
 }

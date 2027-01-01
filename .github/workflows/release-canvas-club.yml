@@ -1,0 +1,116 @@
+name: Release Canvas Club
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '11,26,41,56 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: pgs-release-canvas-club
+  cancel-in-progress: false
+
+jobs:
+  source:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || vars.PGS_CANVAS_AUTO_RELEASE == 'true')
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.head.outputs.sha }}
+      release: ${{ steps.head.outputs.release }}
+    steps:
+      - name: Resolve registered source and live build
+        id: head
+        run: |
+          sha=$(git ls-remote https://github.com/progamestore-online/canvas-club.git refs/heads/main | cut -f1)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          live=$(curl -fsS --max-time 10 "https://canvas-club.progamestore.online/pgs-build-id.txt?sha=$sha" || true)
+          if [[ "$live" != "$sha" ]]; then echo "release=true" >> "$GITHUB_OUTPUT"; fi
+
+  build:
+    needs: source
+    if: needs.source.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: progamestore-online/canvas-club
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Package Worker and assets
+        env:
+          SOURCE_SHA: ${{ needs.source.outputs.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          npm exec -- wrangler deploy --dry-run --outdir "$RUNNER_TEMP/bundle"
+          mkdir -p release/worker
+          cp "$RUNNER_TEMP/bundle/worker.js" release/worker/worker.js
+          cp -r web/dist release/assets
+          printf '%s' "$SOURCE_SHA" > release/assets/pgs-build-id.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: canvas-club-${{ needs.source.outputs.sha }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 2
+
+  publish:
+    needs: [source, build]
+    runs-on: ubuntu-latest
+    environment: canvas-club-production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: canvas-club-${{ needs.source.outputs.sha }}
+          path: releases/canvas-club/artifact
+      - name: Check release is still current
+        id: current
+        env:
+          SOURCE_SHA: ${{ needs.source.outputs.sha }}
+        run: |
+          test "$(cat releases/canvas-club/artifact/assets/pgs-build-id.txt)" = "$SOURCE_SHA"
+          head=$(git ls-remote https://github.com/progamestore-online/canvas-club.git refs/heads/main | cut -f1)
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$head" == "$SOURCE_SHA" ]]; then echo 'publish=true' >> "$GITHUB_OUTPUT"; fi
+      - name: Publish registered Cloudflare Worker
+        if: steps.current.outputs.publish == 'true'
+        env:
+          SOURCE_SHA: ${{ needs.source.outputs.sha }}
+          CLOUDFLARE_ACCOUNT_ID: c1089bfcc43c1c6c2aa89e584e86f0bc
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PGS_CANVAS_CLOUDFLARE_TOKEN }}
+        run: |
+          if [[ -z "$CLOUDFLARE_API_TOKEN" ]]; then
+            echo "::error::Set the scoped PGS_CANVAS_CLOUDFLARE_TOKEN in canvas-club-production"
+            exit 1
+          fi
+          config=releases/canvas-club/wrangler.jsonc
+          tag="${SOURCE_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          npm exec --yes --package wrangler@4.177.0 -- wrangler versions upload --config "$config" --tag "$tag"
+          npm exec --yes --package wrangler@4.177.0 -- wrangler versions deploy --config "$config" --version-tag "$tag" --yes
+      - name: Verify publicly served commit
+        if: steps.current.outputs.publish == 'true'
+        env:
+          SOURCE_SHA: ${{ needs.source.outputs.sha }}
+        run: |
+          for attempt in {1..24}; do
+            if curl -fsS --max-time 5 -o /dev/null https://canvas-club.progamestore.online/ &&
+              [[ "$(curl -fsS --max-time 5 "https://canvas-club.progamestore.online/pgs-build-id.txt?sha=$SOURCE_SHA" || true)" == "$SOURCE_SHA" ]]; then
+              echo "Canvas Club is serving $SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1

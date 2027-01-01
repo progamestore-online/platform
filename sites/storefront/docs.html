@@ -84,10 +84,13 @@ export default function App() {
       <h2>useLeaderboard() and Leaderboard</h2>
       <p><strong>Leaderboards are not available yet:</strong> the service called by the SDK does not currently answer. The API is documented for reference, not as a working service.</p>
       <p><code>useLeaderboard(gameId)</code> returns <code>topScores</code>, <code>recentScores</code>, <code>loading</code>, <code>refresh()</code>, and <code>submitScore(score)</code>, which resolves to <code>{ ok, rank? }</code>. Pass the two arrays and loading to <code>Leaderboard</code>. Each <code>LeaderboardEntry</code> has <code>player_name</code>, <code>score</code>, <code>created_at</code>, and optional <code>user_id</code> and <code>avatar_url</code>.</p>
+      <h2>Community posts</h2>
+      <p>Read the shared platform feed with <code>listCommunityPosts({ game, topic })</code>. Either filter is optional. Pass the returned <code>next</code> as <code>before</code> to read earlier posts.</p>
+      <p>Use <code>subscribeToCommunity(filter, onPage)</code> to receive updates to the latest page. Call the returned function when the feed closes.</p>
       <h2>Full Exports</h2>
-      <pre><code>export { GameShell, GameTopbar, GameAuth, GameButton, Leaderboard,
+      <pre><code>export { listCommunityPosts, subscribeToCommunity, GameShell, GameTopbar, GameAuth, GameButton, Leaderboard,
   useAuth, useRooms, useLeaderboard, useGameSounds, useSound } from '@progamestore/games'
-export type { GameShellProps, GameTopbarProps, GameTopbarStat,
+export type { CommunityFilter, CommunityPage, CommunityPost,  GameShellProps, GameTopbarProps, GameTopbarStat,
   GameButtonProps, GameButtonVariant, GameButtonSize, LeaderboardProps,
   LeaderboardEntry, User, RoomMessage, RoomStatus, UseRoomsOptions,
   UseRoomsResult } from '@progamestore/games'</code></pre>
