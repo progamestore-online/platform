@@ -36,6 +36,7 @@ const binding = z.discriminatedUnion('type', [
     type: z.literal('durable_object_namespace'),
     class_name: name,
     script_name: workerName,
+    namespace_id: cfId,
   }),
   z.strictObject({
     name,

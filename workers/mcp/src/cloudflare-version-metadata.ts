@@ -3,6 +3,7 @@ import type { RegisteredBinding } from './trusted-release.js';
 /** Values originate in independent trusted registration, never the artifact or request. */
 export interface RegisteredVersionIdentity {
   mainModule: string;
+  workerName: string;
   compatibilityDate: string;
   compatibilityFlags: string[];
   bindings: RegisteredBinding[];
@@ -67,8 +68,22 @@ export function createAssetVersionMetadata(
         if (!b.namespace_id) throw new Error('Invalid KV binding');
         return { type: b.type, name: b.name, namespace_id: b.namespace_id };
       case 'durable_object_namespace':
-        if (!b.class_name || !b.script_name) throw new Error('Invalid Durable Object binding');
-        return { type: b.type, name: b.name, class_name: b.class_name, script_name: b.script_name };
+        if (
+          !b.class_name ||
+          !b.script_name ||
+          !/^[a-f0-9]{32}$/.test(b.namespace_id) ||
+          !identity.workerName
+        )
+          throw new Error('Invalid Durable Object binding');
+        // The provider-assigned namespace ID is readback-only. For a class on
+        // this same Worker the documented upload uses class_name without script_name.
+        // No migration or namespace provisioning/rebinding is part of a version upload.
+        return {
+          type: b.type,
+          name: b.name,
+          class_name: b.class_name,
+          ...(b.script_name === identity.workerName ? {} : { script_name: b.script_name }),
+        };
       default:
         throw new Error('Invalid binding type');
     }

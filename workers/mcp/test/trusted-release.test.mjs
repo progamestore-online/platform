@@ -844,3 +844,96 @@ test('registered metadata contains asset token, routing and exact service entryp
   });
   await assert.rejects(invalidProvider.createAssetMetadata(invalid, 'COMPLETE'));
 });
+
+test('Durable Object active version readback pins local Worker, class and existing namespace', async () => {
+  const versionId = '11111111-1111-4111-8111-111111111111';
+  const deploymentId = '22222222-2222-4222-8222-222222222222';
+  const routeId = '3'.repeat(32);
+  const namespaceId = '4'.repeat(32);
+  const registered = {
+    name: 'ROOM',
+    type: 'durable_object_namespace',
+    class_name: 'RoomDO',
+    script_name: cfTarget.workerName,
+    namespace_id: namespaceId,
+  };
+  const local = {
+    name: registered.name,
+    type: registered.type,
+    class_name: registered.class_name,
+    namespace_id: namespaceId,
+  };
+  const asset = { name: 'ASSETS', type: 'assets' };
+  const target = {
+    ...cfTarget,
+    zoneId: '5'.repeat(32),
+    routeId,
+    bindings: ['ROOM', 'ASSETS'],
+    bindingResources: [registered, asset],
+    mainModule: 'worker.js',
+    compatibilityDate: '2026-05-01',
+    compatibilityFlags: [],
+    assetConfig: {
+      html_handling: 'auto-trailing-slash',
+      not_found_handling: 'single-page-application',
+      run_worker_first: false,
+    },
+  };
+  const expected = { versionId, deploymentId, routeId, sha: 'a'.repeat(40) };
+  for (const [label, binding, valid] of [
+    ['omitted local script', local, true],
+    ['explicit local script', registered, true],
+    ['other script', { ...local, script_name: 'other-worker' }, false],
+    ['wrong namespace', { ...local, namespace_id: '6'.repeat(32) }, false],
+    ['wrong class', { ...local, class_name: 'OtherDO' }, false],
+    ['missing namespace', { ...local, namespace_id: undefined }, false],
+    ['different environment', { ...local, environment: 'other' }, false],
+  ]) {
+    let writes = 0;
+    const provider = new CloudflareWorkerProvider('token', target, async (url, init) => {
+      if (init?.method && init.method !== 'GET') writes++;
+      const path = String(url);
+      if (path.endsWith('/deployments'))
+        return Response.json({
+          success: true,
+          result: {
+            deployments: [
+              {
+                id: deploymentId,
+                strategy: 'percentage',
+                versions: [{ version_id: versionId, percentage: 100 }],
+              },
+            ],
+          },
+        });
+      if (path.endsWith(`/versions/${versionId}`))
+        return Response.json({
+          success: true,
+          result: { id: versionId, resources: { bindings: [asset, binding] } },
+        });
+      const route = { id: routeId, pattern: target.routePattern, script: target.workerName };
+      if (path.endsWith('/workers/routes'))
+        return Response.json({ success: true, result: [route] });
+      if (path.endsWith(`/workers/routes/${routeId}`))
+        return Response.json({ success: true, result: route });
+      if (path.endsWith('/pgs-build-id.txt')) return new Response(expected.sha);
+      throw new Error('Unexpected provider request');
+    });
+    assert.equal(await provider.verifyDeployedTarget(), valid, label);
+    assert.equal(await provider.verifyCurrentDeployment(expected), valid, label);
+    assert.equal(writes, 0, label);
+    if (valid) {
+      const metadata = await provider.createAssetMetadata(target, 'COMPLETE');
+      assert.deepEqual(metadata.bindings, [
+        { name: 'ROOM', type: 'durable_object_namespace', class_name: 'RoomDO' },
+        asset,
+      ]);
+      assert.equal('migrations' in metadata, false);
+    }
+  }
+  const incomplete = { ...target, bindingResources: [local, asset] };
+  const provider = new CloudflareWorkerProvider('token', incomplete, async () => {
+    throw Error('unexpected');
+  });
+  assert.equal((await provider.verifyTarget(incomplete)).ok, false);
+});

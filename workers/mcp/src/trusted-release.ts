@@ -176,7 +176,14 @@ export interface RegisteredTarget {
 
 export type RegisteredBinding =
   | { name: string; type: 'kv_namespace'; namespace_id: string }
-  | { name: string; type: 'durable_object_namespace'; class_name: string; script_name: string }
+  | {
+      name: string;
+      type: 'durable_object_namespace';
+      class_name: string;
+      script_name: string;
+      /** Independently verified, provider-assigned namespace identity; never an upload field. */
+      namespace_id: string;
+    }
   | { name: string; type: 'service'; service: string; environment: string; entrypoint?: string }
   | { name: string; type: 'assets' };
 
@@ -231,7 +238,7 @@ export async function inspectVersionHash(
   }
 }
 
-function canonicalBindings(bindings: RegisteredBinding[]): string | null {
+function canonicalBindings(bindings: RegisteredBinding[], readbackWorker?: string): string | null {
   if (!Array.isArray(bindings)) return null;
   const result: string[] = [];
   for (const binding of bindings) {
@@ -241,9 +248,21 @@ function canonicalBindings(bindings: RegisteredBinding[]): string | null {
       case 'kv_namespace':
         identity = [binding.name, binding.type, binding.namespace_id];
         break;
-      case 'durable_object_namespace':
-        identity = [binding.name, binding.type, binding.class_name, binding.script_name];
+      case 'durable_object_namespace': {
+        // A provider read from this exact Worker omits script_name for its own
+        // Durable Object. Never normalize a missing registration field or an
+        // explicitly different Worker, environment or dispatch namespace.
+        if (
+          !/^[a-f0-9]{32}$/.test(binding.namespace_id) ||
+          'environment' in binding ||
+          'dispatch_namespace' in binding
+        )
+          return null;
+        const script = binding.script_name === undefined ? readbackWorker : binding.script_name;
+        if (!script) return null;
+        identity = [binding.name, binding.type, binding.class_name, script, binding.namespace_id];
         break;
+      }
       case 'service':
         identity = [
           binding.name,
@@ -358,6 +377,7 @@ export class CloudflareWorkerProvider {
     return createAssetVersionMetadata(
       {
         mainModule: r.mainModule,
+        workerName: r.workerName,
         compatibilityDate: r.compatibilityDate,
         compatibilityFlags: r.compatibilityFlags,
         bindings: r.bindingResources,
@@ -367,7 +387,23 @@ export class CloudflareWorkerProvider {
     );
   }
 
-  /** Read current script settings and route association before any upload. */
+  private hasDurableObject(): boolean {
+    return (this.registered.bindingResources ?? []).some(
+      (b) => b.type === 'durable_object_namespace',
+    );
+  }
+
+  private matchesBindingReadback(bindings: RegisteredBinding[]): boolean {
+    const r = this.registered;
+    const actual = canonicalBindings(bindings, r.workerName);
+    return (
+      actual !== null &&
+      actual === canonicalBindings(r.bindingResources ?? []) &&
+      JSON.stringify(bindings.map((b) => b.name).sort()) === JSON.stringify([...r.bindings].sort())
+    );
+  }
+
+  /** Read current script settings or active version resources and route association before any upload. */
   async verifyDeployedTarget(): Promise<boolean> {
     const r = this.registered;
     try {
@@ -383,23 +419,32 @@ export class CloudflareWorkerProvider {
         if (body?.success !== true) throw new Error('Cloudflare preflight failed');
         return body;
       };
-      const settings = await get(
-        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(r.accountId)}/workers/scripts/${encodeURIComponent(r.workerName)}/settings`,
-      );
-      const bindings = settings.result?.bindings;
-      if (
-        !Array.isArray(bindings) ||
-        bindings.some((b: any) => typeof b?.name !== 'string') ||
-        JSON.stringify(bindings.map((b: any) => b.name).sort()) !==
-          JSON.stringify([...r.bindings].sort())
-      )
-        return false;
-      const actualResources = canonicalBindings(bindings);
-      if (
-        actualResources === null ||
-        actualResources !== canonicalBindings(r.bindingResources ?? [])
-      )
-        return false;
+      const base = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(r.accountId)}/workers/scripts/${encodeURIComponent(r.workerName)}`;
+      if (this.hasDurableObject()) {
+        // The active version's resources expose the actual DO namespace identity.
+        // Never substitute a settings binding name or infer an ID from class/script.
+        const deployments = await get(`${base}/deployments`);
+        const active = deployments.result?.deployments?.[0];
+        const versionId = active?.versions?.[0]?.version_id;
+        if (
+          active?.strategy !== 'percentage' ||
+          !Array.isArray(active.versions) ||
+          active.versions.length !== 1 ||
+          active.versions[0].percentage !== 100 ||
+          typeof versionId !== 'string' ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(versionId)
+        )
+          return false;
+        const version = await get(`${base}/versions/${versionId}`);
+        if (
+          version.result?.id !== versionId ||
+          !this.matchesBindingReadback(version.result?.resources?.bindings)
+        )
+          return false;
+      } else {
+        const settings = await get(`${base}/settings`);
+        if (!this.matchesBindingReadback(settings.result?.bindings)) return false;
+      }
       const routes = await get(
         `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(r.zoneId)}/workers/routes`,
       );
@@ -467,8 +512,15 @@ export class CloudflareWorkerProvider {
         routeResult.script !== r.workerName
       )
         return false;
-      const version = (await get(`${base}/versions/${evidence.versionId}`)) as { id?: unknown };
-      if (version?.id !== evidence.versionId) return false;
+      const version = (await get(`${base}/versions/${evidence.versionId}`)) as {
+        id?: unknown;
+        resources?: { bindings?: RegisteredBinding[] };
+      };
+      if (
+        version?.id !== evidence.versionId ||
+        (this.hasDurableObject() && !this.matchesBindingReadback(version.resources?.bindings ?? []))
+      )
+        return false;
       const deployments = (await get(`${base}/deployments`)) as {
         deployments?: Array<{
           id?: unknown;
@@ -681,6 +733,10 @@ export class CloudflareWorkerProvider {
       return result.result.id;
     };
     const versionId = await post(`${base}/versions`, form);
+    // Uploading a version does not change traffic. Re-read the active DO
+    // namespace after the upload too, before the final main/fence assertion.
+    if (this.hasDurableObject() && !(await this.verifyDeployedTarget()))
+      throw new Error('Cloudflare Durable Object identity changed');
     // Reconfirm the lease and current source immediately before changing traffic.
     if (beforeActivate) await beforeActivate(versionId);
     const deploymentId = await post(
