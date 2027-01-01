@@ -166,6 +166,7 @@ function scenario(bad = '') {
         return { key };
       },
       async get(key) {
+        if (bad === 'store-reload') return null;
         const value = objects.get(key);
         return value === undefined
           ? null
@@ -378,7 +379,10 @@ function scenario(bad = '') {
         return new Response(bad === 'wrong-marker' ? 'wrong' : marker);
     }
     if (u.hostname === 'api.cloudflare.com') {
-      assert.equal(init.headers.Authorization, 'Bearer synthetic-cf-token');
+      assert.equal(
+        init.headers.Authorization,
+        path.endsWith('/assets/upload') ? 'Bearer session-token' : 'Bearer synthetic-cf-token',
+      );
       const t = registration.target;
       if (path.includes('/workers/scripts/'))
         assert.ok(path.includes('/workers/scripts/legacy-registered-worker/'));
@@ -406,13 +410,28 @@ function scenario(bad = '') {
           '/index.html',
           '/pgs-build-id.txt',
         ]);
+        if (bad === 'asset-session-http')
+          return new Response('DO NOT LOG RAW BODY', { status: 403 });
+        if (bad === 'asset-bucket-http')
+          return Response.json({
+            success: true,
+            result: {
+              jwt: 'session-token',
+              buckets: [[Object.values(JSON.parse(init.body).manifest)[0].hash]],
+            },
+          });
         return Response.json({ success: true, result: { jwt: 'completion', buckets: [] } });
       }
+      if (path.endsWith('/assets/upload') && method === 'POST')
+        return new Response('DO NOT LOG RAW BODY', { status: 429 });
       if (path.endsWith('/versions') && method === 'POST') {
         uploads++;
         const meta = JSON.parse(await init.body.get('metadata').text());
         assert.deepEqual(meta.bindings, t.bindingResources);
         assert.equal(meta.main_module, t.mainModule);
+        assert.equal(init.body.get(t.mainModule).type, 'application/javascript+module');
+        assert.equal(init.body.get(t.mainModule).name, t.mainModule);
+        if (bad === 'version-http') return new Response('DO NOT LOG RAW BODY', { status: 400 });
         return Response.json({ success: true, result: { id: versionId } });
       }
       if (path.endsWith('/deployments') && method === 'POST') {
@@ -420,6 +439,7 @@ function scenario(bad = '') {
         assert.ok(fenceCount >= 2);
         assert.equal(state.pendingEvidence.versionId, versionId);
         if (bad === 'lost-response') throw Error('network lost after deployment');
+        if (bad === 'activation-http') return new Response('DO NOT LOG RAW BODY', { status: 403 });
         assert.equal(JSON.parse(init.body).versions[0].version_id, versionId);
         return Response.json({ success: true, result: { id: deploymentId } });
       }
@@ -617,5 +637,36 @@ test('real trusted route explicitly opts into verified GitHub pool rotation, nev
     assert.equal(response.status, expected);
     assert.equal(s.activations, expected === 200 ? 1 : 0);
     assert.equal(s.uploads, expected === 200 ? 1 : 0);
+  }
+});
+
+test('fenced provider stages report only fixed substage and sanitized HTTP status', async () => {
+  for (const [bad, providerStage, providerHttpStatus, versions, activations] of [
+    ['store-reload', 'STORE_RELOAD', undefined, 0, 0],
+    ['wrong-target', 'ACTIVE_TARGET_PREFLIGHT', undefined, 0, 0],
+    ['asset-session-http', 'ASSET_SESSION', 403, 0, 0],
+    ['asset-bucket-http', 'ASSET_BUCKET', 429, 0, 0],
+    ['version-http', 'VERSION_UPLOAD', 400, 1, 0],
+    ['stale-fence', 'VERSION_CHECKPOINT', undefined, 1, 0],
+    ['activation-http', 'ACTIVATION', 403, 1, 1],
+    ['wrong-marker', 'DEPLOYMENT_READBACK', undefined, 1, 1],
+    ['wrong-asset', 'PUBLIC_ASSET_READBACK', undefined, 1, 1],
+  ]) {
+    const s = scenario(bad);
+    const res = await handleTrustedPublisher(await request(), s.config, s.registry, s.fetcher);
+    assert.equal(res.status, 409, bad);
+    assert.deepEqual(
+      await res.json(),
+      {
+        status: 'RECOVERY_REQUIRED',
+        stage: 'PROVIDER_PUBLISH',
+        providerStage,
+        ...(providerHttpStatus === undefined ? {} : { providerHttpStatus }),
+      },
+      bad,
+    );
+    assert.equal(s.state.phase, 'RECOVERY_REQUIRED', bad);
+    assert.equal(s.uploads, versions, bad);
+    assert.equal(s.activations, activations, bad);
   }
 });

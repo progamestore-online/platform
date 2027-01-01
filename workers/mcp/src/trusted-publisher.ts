@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { parseArtifactManifest } from './artifact-manifest.js';
 import { VerifiedArtifactStore } from './artifact-store.js';
 import { type GitHubCredentialEnv, githubToken } from './github-app.js';
+import { ProviderPublishError } from './provider-publish-error.js';
 import { R2ArtifactStoreBackend } from './r2-artifact-store.js';
 import {
   artifactBlobHostPattern,
@@ -364,6 +365,12 @@ export async function handleTrustedPublisher(
   const diagnostic = (error: unknown) => ({
     stage,
     ...(error instanceof PublicAssetReadError ? { detail: error.code } : {}),
+    ...(error instanceof ProviderPublishError
+      ? {
+          providerStage: error.stage,
+          ...(error.httpStatus === undefined ? {} : { providerHttpStatus: error.httpStatus }),
+        }
+      : {}),
   });
   try {
     const target = await registry.getRelease(parsed.gameId);

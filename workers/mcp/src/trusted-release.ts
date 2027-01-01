@@ -4,6 +4,7 @@ import type { VerifiedArtifactStore } from './artifact-store.js';
 import { uploadCloudflareAssets } from './cloudflare-assets.js';
 import { createAssetVersionMetadata } from './cloudflare-version-metadata.js';
 import type { ReleaseAcquisitionResult } from './game-registry.js';
+import { ProviderPublishError, type ProviderPublishStage } from './provider-publish-error.js';
 import { extractArtifact } from './trusted-artifact.js';
 import { verifyTrustedOidc } from './trusted-oidc.js';
 
@@ -679,129 +680,151 @@ export class CloudflareWorkerProvider {
     beforeActivate?: (versionId: string) => Promise<void>,
   ): Promise<{ versionId: string; deploymentId: string; routeId: string }> {
     const r = this.registered;
-    if (
-      !this.credential ||
-      !/^sha256:[a-f0-9]{64}$/.test(expectedDigest) ||
-      !/^[a-f0-9]{40}$/.test(sourceSha) ||
-      !/^[a-f0-9]{32}$/.test(r.accountId) ||
-      !/^[a-f0-9]{32}$/.test(r.zoneId) ||
-      !/^([a-z][a-z0-9-]{0,46}[a-z0-9])\.progamestore\.online\/\*$/.test(r.routePattern) ||
-      !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(r.workerName) ||
-      !r.routeId ||
-      !changedAsset ||
-      (changedAsset.previousSha256 !== null &&
-        !/^[a-f0-9]{64}$/.test(changedAsset.previousSha256)) ||
-      !(await this.verifyTarget(r)).ok
-    )
-      throw new Error('Invalid verified release');
-    const loaded = await store.load(attemptId, expectedDigest);
-    const files = await extractArtifact(new Uint8Array(loaded.archive).buffer, {
-      repo: '',
-      repoId: 0,
-      workflowPath: '',
-    });
-    const parsed = await parseArtifactManifest(files);
-    const asset = parsed.assets.find((file) => file.path === changedAsset.path);
-    const marker = parsed.assets.find((file) => file.path === 'pgs-build-id.txt');
-    const markerText = marker ? new TextDecoder().decode(marker.bytes) : '';
-    if (
-      !asset ||
-      (markerText !== sourceSha && markerText !== `${sourceSha}\n`) ||
-      asset.sha256 === changedAsset.previousSha256 ||
-      !parsed.modules.some((file) => file.path === r.mainModule)
-    )
-      throw new Error('Missing changed asset or main module');
-    if (!(await this.verifyDeployedTarget()))
-      throw new Error('Cloudflare target verification failed');
-    // Validate all version metadata before the first provider write.
-    await this.createAssetMetadata(r, 'preflight-only');
-    const completion = await uploadCloudflareAssets(
-      r,
-      this.credential,
-      parsed.assets,
-      this.fetchFn,
-    );
-    const metadata = await this.createAssetMetadata(r, completion);
-    const form = new FormData();
-    form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
-    for (const file of parsed.modules) {
-      form.append(
-        file.path,
-        new Blob([new Uint8Array(file.bytes)], { type: file.contentType }),
-        file.path,
+    let stage: ProviderPublishStage = 'VERIFY_TARGET';
+    try {
+      if (
+        !this.credential ||
+        !/^sha256:[a-f0-9]{64}$/.test(expectedDigest) ||
+        !/^[a-f0-9]{40}$/.test(sourceSha) ||
+        !/^[a-f0-9]{32}$/.test(r.accountId) ||
+        !/^[a-f0-9]{32}$/.test(r.zoneId) ||
+        !/^([a-z][a-z0-9-]{0,46}[a-z0-9])\.progamestore\.online\/\*$/.test(r.routePattern) ||
+        !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(r.workerName) ||
+        !r.routeId ||
+        !changedAsset ||
+        (changedAsset.previousSha256 !== null &&
+          !/^[a-f0-9]{64}$/.test(changedAsset.previousSha256)) ||
+        !(await this.verifyTarget(r)).ok
+      )
+        throw new Error('Invalid verified release');
+      stage = 'STORE_RELOAD';
+      const loaded = await store.load(attemptId, expectedDigest);
+      stage = 'ARTIFACT_REVALIDATE';
+      const files = await extractArtifact(new Uint8Array(loaded.archive).buffer, {
+        repo: '',
+        repoId: 0,
+        workflowPath: '',
+      });
+      const parsed = await parseArtifactManifest(files);
+      const asset = parsed.assets.find((file) => file.path === changedAsset.path);
+      const marker = parsed.assets.find((file) => file.path === 'pgs-build-id.txt');
+      const markerText = marker ? new TextDecoder().decode(marker.bytes) : '';
+      if (
+        !asset ||
+        (markerText !== sourceSha && markerText !== `${sourceSha}\n`) ||
+        asset.sha256 === changedAsset.previousSha256 ||
+        !parsed.modules.some((file) => file.path === r.mainModule)
+      )
+        throw new Error('Missing changed asset or main module');
+      stage = 'ACTIVE_TARGET_PREFLIGHT';
+      if (!(await this.verifyDeployedTarget()))
+        throw new Error('Cloudflare target verification failed');
+      stage = 'VERSION_METADATA';
+      // Validate all version metadata before the first provider write.
+      await this.createAssetMetadata(r, 'preflight-only');
+      stage = 'ASSET_MANIFEST';
+      const completion = await uploadCloudflareAssets(
+        r,
+        this.credential,
+        parsed.assets,
+        this.fetchFn,
       );
-    }
-    const base = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(r.accountId)}/workers/scripts/${encodeURIComponent(r.workerName)}`;
-    const post = async (url: string, body: BodyInit, contentType?: string) => {
-      const response = await this.fetchFn(url, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${this.credential}`,
-          ...(contentType ? { 'Content-Type': contentType } : {}),
-        },
-        body,
+      stage = 'VERSION_METADATA';
+      const metadata = await this.createAssetMetadata(r, completion);
+      const form = new FormData();
+      form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
+      for (const file of parsed.modules) {
+        form.append(
+          file.path,
+          new Blob([new Uint8Array(file.bytes)], {
+            // Cloudflare multipart distinguishes Worker ES modules from browser
+            // JavaScript assets. Preserve asset MIME separately.
+            type: /\.m?js$/i.test(file.path) ? 'application/javascript+module' : file.contentType,
+          }),
+          file.path,
+        );
+      }
+      const base = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(r.accountId)}/workers/scripts/${encodeURIComponent(r.workerName)}`;
+      const post = async (url: string, body: BodyInit, contentType?: string) => {
+        const response = await this.fetchFn(url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${this.credential}`,
+            ...(contentType ? { 'Content-Type': contentType } : {}),
+          },
+          body,
+          redirect: 'error',
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!response.ok) throw new ProviderPublishError(stage, response.status);
+        const result = (await response.json()) as { success?: unknown; result?: { id?: unknown } };
+        if (
+          result.success !== true ||
+          typeof result.result?.id !== 'string' ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(result.result.id)
+        )
+          throw new Error('Invalid Cloudflare response');
+        return result.result.id;
+      };
+      stage = 'VERSION_UPLOAD';
+      const versionId = await post(`${base}/versions`, form);
+      stage = 'ACTIVE_TARGET_AFTER_UPLOAD';
+      // Uploading a version does not change traffic. Re-read the active DO
+      // namespace after the upload too, before the final main/fence assertion.
+      if (this.hasDurableObject() && !(await this.verifyDeployedTarget()))
+        throw new Error('Cloudflare Durable Object identity changed');
+      // Reconfirm the lease and current source immediately before changing traffic.
+      stage = 'VERSION_CHECKPOINT';
+      if (beforeActivate) await beforeActivate(versionId);
+      stage = 'ACTIVATION';
+      const deploymentId = await post(
+        `${base}/deployments`,
+        JSON.stringify({
+          strategy: 'percentage',
+          versions: [{ version_id: versionId, percentage: 100 }],
+        }),
+        'application/json',
+      );
+      stage = 'DEPLOYMENT_READBACK';
+      if (
+        !(await this.verifyCurrentDeployment({
+          versionId,
+          deploymentId,
+          routeId: r.routeId,
+          sha: sourceSha,
+        }))
+      )
+        throw new Error('Deployment verification failed');
+      stage = 'PUBLIC_ASSET_READBACK';
+      const host = r.routePattern.slice(0, -2);
+      const response = await this.fetchFn(`https://${host}/${asset.path}`, {
+        headers: { 'Cache-Control': 'no-cache' },
         redirect: 'error',
         signal: AbortSignal.timeout(10_000),
       });
-      if (!response.ok) throw new Error('Cloudflare write failed');
-      const result = (await response.json()) as { success?: unknown; result?: { id?: unknown } };
-      if (
-        result.success !== true ||
-        typeof result.result?.id !== 'string' ||
-        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(result.result.id)
-      )
-        throw new Error('Invalid Cloudflare response');
-      return result.result.id;
-    };
-    const versionId = await post(`${base}/versions`, form);
-    // Uploading a version does not change traffic. Re-read the active DO
-    // namespace after the upload too, before the final main/fence assertion.
-    if (this.hasDurableObject() && !(await this.verifyDeployedTarget()))
-      throw new Error('Cloudflare Durable Object identity changed');
-    // Reconfirm the lease and current source immediately before changing traffic.
-    if (beforeActivate) await beforeActivate(versionId);
-    const deploymentId = await post(
-      `${base}/deployments`,
-      JSON.stringify({
-        strategy: 'percentage',
-        versions: [{ version_id: versionId, percentage: 100 }],
-      }),
-      'application/json',
-    );
-    if (
-      !(await this.verifyCurrentDeployment({
-        versionId,
-        deploymentId,
-        routeId: r.routeId,
-        sha: sourceSha,
-      }))
-    )
-      throw new Error('Deployment verification failed');
-    const host = r.routePattern.slice(0, -2);
-    const response = await this.fetchFn(`https://${host}/${asset.path}`, {
-      headers: { 'Cache-Control': 'no-cache' },
-      redirect: 'error',
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!response.ok || !response.body) throw new Error('Public asset verification failed');
-    const reader = response.body.getReader();
-    let offset = 0;
-    for (;;) {
-      const part = await reader.read();
-      if (part.done) break;
-      if (
-        offset + part.value.length > asset.bytes.length ||
-        (part.value as Uint8Array).some(
-          (byte: number, index: number) => byte !== asset.bytes[offset + index],
-        )
-      ) {
-        await reader.cancel();
-        throw new Error('Public asset verification failed');
+      if (!response.ok || !response.body) throw new ProviderPublishError(stage, response.status);
+      const reader = response.body.getReader();
+      let offset = 0;
+      for (;;) {
+        const part = await reader.read();
+        if (part.done) break;
+        if (
+          offset + part.value.length > asset.bytes.length ||
+          (part.value as Uint8Array).some(
+            (byte: number, index: number) => byte !== asset.bytes[offset + index],
+          )
+        ) {
+          await reader.cancel();
+          throw new Error('Public asset verification failed');
+        }
+        offset += part.value.length;
       }
-      offset += part.value.length;
+      if (offset !== asset.bytes.length) throw new Error('Public asset verification failed');
+      return { versionId, deploymentId, routeId: r.routeId };
+    } catch (error) {
+      if (error instanceof ProviderPublishError) throw error;
+      throw new ProviderPublishError(stage);
     }
-    if (offset !== asset.bytes.length) throw new Error('Public asset verification failed');
-    return { versionId, deploymentId, routeId: r.routeId };
   }
 
   async deploy(

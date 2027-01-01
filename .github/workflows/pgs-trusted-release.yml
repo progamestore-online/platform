@@ -105,6 +105,18 @@ jobs:
                     printf '%s proof classification: %s\n' "$label" "$proof_detail" ;;
                 esac
               fi
+              if [[ "$stage" == PROVIDER_PUBLISH && "$detail" == RECOVERY_REQUIRED ]]; then
+                local provider_stage provider_status
+                provider_stage=$(jq -r '.providerStage // empty' "$response" 2>/dev/null) || provider_stage=''
+                case "$provider_stage" in
+                  VERIFY_TARGET|STORE_RELOAD|ARTIFACT_REVALIDATE|ACTIVE_TARGET_PREFLIGHT|VERSION_METADATA|ASSET_MANIFEST|ASSET_SESSION|ASSET_BUCKET|VERSION_UPLOAD|ACTIVE_TARGET_AFTER_UPLOAD|VERSION_CHECKPOINT|ACTIVATION|DEPLOYMENT_READBACK|PUBLIC_ASSET_READBACK)
+                    printf '%s provider stage: %s\n' "$label" "$provider_stage"
+                    provider_status=$(jq -r '.providerHttpStatus | select(type == "number" and floor == . and . >= 400 and . <= 599)' "$response" 2>/dev/null) || provider_status=''
+                    if [[ "$provider_status" =~ ^[45][0-9]{2}$ ]]; then
+                      printf '%s provider HTTP: %s\n' "$label" "$provider_status"
+                    fi ;;
+                esac
+              fi
             fi
           }
           matching_receipt() {
