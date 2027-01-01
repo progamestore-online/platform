@@ -170,6 +170,10 @@ export function loadRegistration(config: PublisherConfig, id: string): Registrat
 
 interface GitHubRead {
   sha?: string;
+  ahead_by?: number;
+  behind_by?: number;
+  base_commit?: { sha?: string };
+  merge_base_commit?: { sha?: string };
   id?: number;
   type?: string;
   path?: string;
@@ -267,19 +271,26 @@ export async function verifyCompletedBuild(
   });
 }
 
-async function verifyLiveReceipt(
+async function verifyPreviousReceipt(
   receipt: ReleaseReceipt,
   provider: CloudflareWorkerProvider,
-  request: z.infer<typeof requestSchema>,
   registration: Registration,
 ): Promise<boolean> {
   const e = receipt.evidence;
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   if (
     !e ||
-    receipt.sha !== request.sourceSha ||
-    e.artifactId !== request.artifactId ||
-    e.runId !== request.buildRunId ||
-    e.artifactDigest !== request.artifactDigest ||
+    receipt.source !== 'automatic' ||
+    !sha.safeParse(receipt.sha).success ||
+    !uuid.test(receipt.deploymentId) ||
+    !uuid.test(e.versionId) ||
+    receipt.deploymentId === e.versionId ||
+    !Number.isFinite(Date.parse(receipt.deployedAt)) ||
+    !Number.isSafeInteger(e.artifactId) ||
+    e.artifactId < 1 ||
+    !Number.isSafeInteger(e.runId) ||
+    e.runId < 1 ||
+    !digest.safeParse(e.artifactDigest).success ||
     e.routeId !== registration.target.routeId ||
     e.proofPath !== registration.proofPath ||
     !/^[a-f0-9]{64}$/.test(e.proofSha256)
@@ -292,6 +303,45 @@ async function verifyLiveReceipt(
       routeId: e.routeId,
       sha: receipt.sha,
     })) && (await provider.publicAssetHash(e.proofPath)) === e.proofSha256
+  );
+}
+
+async function verifyLiveReceipt(
+  receipt: ReleaseReceipt,
+  provider: CloudflareWorkerProvider,
+  request: z.infer<typeof requestSchema>,
+  registration: Registration,
+): Promise<boolean> {
+  return (
+    receipt.sha === request.sourceSha &&
+    receipt.evidence?.artifactId === request.artifactId &&
+    receipt.evidence.runId === request.buildRunId &&
+    receipt.evidence.artifactDigest === request.artifactDigest &&
+    (await verifyPreviousReceipt(receipt, provider, registration))
+  );
+}
+
+async function verifyDescendant(
+  repo: string,
+  token: string,
+  prior: string,
+  next: string,
+  fetcher: typeof fetch,
+): Promise<boolean> {
+  if (!sha.safeParse(prior).success || !sha.safeParse(next).success || prior === next) return false;
+  const comparison = await releaseRead(
+    repo,
+    token,
+    `/compare/${prior}...${next}?per_page=1`,
+    fetcher,
+  );
+  return (
+    comparison.status === 'ahead' &&
+    Number.isSafeInteger(comparison.ahead_by) &&
+    (comparison.ahead_by ?? 0) > 0 &&
+    comparison.behind_by === 0 &&
+    comparison.base_commit?.sha === prior &&
+    comparison.merge_base_commit?.sha === prior
   );
 }
 
@@ -411,13 +461,30 @@ export async function handleTrustedPublisher(
       fetcher,
       readbackTiming,
     );
-    if (pathname === '/release/status') {
-      stage = 'STATUS_READBACK';
-      // Status never activates or writes. Only a currently verified receipt is success.
-      if (target.phase === 'DEPLOYED' && target.receipt)
+    const statusOnly = pathname === '/release/status';
+    stage = 'STATUS_READBACK';
+    let previous: ReleaseReceipt | undefined;
+    if (target.phase === 'DEPLOYED') {
+      if (
+        !target.receipt ||
+        target.artifactSha !== target.receipt.sha ||
+        target.attemptId ||
+        target.leaseExpiresAt ||
+        target.pendingEvidence ||
+        target.error
+      )
+        return json(409, { status: 'RECOVERY_REQUIRED' });
+      if (target.receipt.sha === parsed.sourceSha)
         return (await verifyLiveReceipt(target.receipt, provider, parsed, registration))
           ? json(200, { status: 'COMPLETED', receipt: target.receipt })
           : json(409, { status: 'RECOVERY_REQUIRED' });
+      if (
+        !(await verifyPreviousReceipt(target.receipt, provider, registration)) ||
+        !(await verifyDescendant(repo, token, target.receipt.sha, parsed.sourceSha, fetcher))
+      )
+        return json(409, { status: 'RECOVERY_REQUIRED' });
+      previous = target.receipt;
+    } else if (statusOnly) {
       return json(200, { status: target.phase, sha: target.artifactSha });
     }
     stage = 'BUILD_METADATA';
@@ -471,12 +538,6 @@ export async function handleTrustedPublisher(
       sha256: file.sha256,
       contentType: file.contentType,
     }));
-    // Replay is only successful if the exact recorded deployment is still live.
-    stage = 'RECEIPT_REPLAY';
-    if (target.phase === 'DEPLOYED' && target.receipt?.sha === parsed.sourceSha)
-      return (await verifyLiveReceipt(target.receipt, provider, parsed, registration))
-        ? json(200, { status: 'COMPLETED', receipt: target.receipt })
-        : json(409, { status: 'RECOVERY_REQUIRED' });
     // Do not put a new attempt into recovery when the proposed public proof is
     // already present. A prior in-flight or uncertain attempt must still use
     // the fenced recovery path, not infer a receipt from matching bytes.
@@ -485,11 +546,35 @@ export async function handleTrustedPublisher(
       if ((await provider.publicAssetHash(registration.proofPath)) === proofHash)
         return json(409, { status: 'UNCHANGED_PROOF' });
     }
+    if (previous) {
+      await currentMain(repo, token, parsed.sourceSha, fetcher);
+      if (!(await verifyPreviousReceipt(previous, provider, registration)))
+        return json(409, { status: 'RECOVERY_REQUIRED' });
+    }
+    if (statusOnly) {
+      const latest = await registry.getRelease(parsed.gameId);
+      if (
+        !previous ||
+        latest?.phase !== 'DEPLOYED' ||
+        JSON.stringify(latest.receipt) !== JSON.stringify(previous)
+      )
+        return json(409, { status: 'CONFLICT' });
+      return json(200, {
+        status: 'READY_FOR_UPDATE',
+        sha: parsed.sourceSha,
+        previousSha: previous.sha,
+        previousDeploymentId: previous.deploymentId,
+        buildRunId: parsed.buildRunId,
+        artifactId: parsed.artifactId,
+        artifactDigest: parsed.artifactDigest,
+      });
+    }
     stage = 'FENCE_ACQUIRE';
     const acquisition = await registry.beginRelease(
       parsed.gameId,
       target.ownerId,
       parsed.sourceSha,
+      previous,
     );
     if (acquisition.status === 'COMPLETED')
       return (await verifyLiveReceipt(acquisition.receipt, provider, parsed, registration))
@@ -534,7 +619,11 @@ export async function handleTrustedPublisher(
       // acquisition is still ambiguous and must never trigger activation.
       stage = 'PUBLIC_PROOF_FENCED';
       const previousSha256 = await provider.publicAssetHash(registration.proofPath);
-      if (previousSha256 === proofHash) throw new Error('Release proof asset did not change');
+      if (
+        previousSha256 === proofHash ||
+        (previous && previousSha256 !== previous.evidence?.proofSha256)
+      )
+        throw new Error('Release proof asset changed unexpectedly');
       stage = 'ARTIFACT_STORE';
       const store = new VerifiedArtifactStore(
         new R2ArtifactStoreBackend(config.TRUSTED_PUBLISHER_ARTIFACTS),
@@ -543,6 +632,8 @@ export async function handleTrustedPublisher(
       const checkFence = async () => {
         await currentMain(repo, token, parsed.sourceSha, fetcher);
         await registry.assertReleaseAttempt(parsed.gameId, parsed.sourceSha, attempt);
+        if (previous && !(await verifyPreviousReceipt(previous, provider, registration)))
+          throw new Error('Previous live receipt drift');
       };
       stage = 'FENCE_CHECK';
       await checkFence();
@@ -565,6 +656,7 @@ export async function handleTrustedPublisher(
             proofSha256: proofHash,
           });
         },
+        previous ? checkFence : undefined,
       );
       const receipt: ReleaseReceipt = {
         sha: parsed.sourceSha,

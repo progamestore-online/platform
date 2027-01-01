@@ -75,7 +75,7 @@ jobs:
             if ! [[ "$code" =~ ^[0-9]{3}$ ]]; then code=000; fi
             detail=$(jq -r '
               def errors: ["Trusted publisher is disabled", "Trusted publisher is not configured", "POST required", "Release authentication required", "Invalid release request", "Release target not registered", "Release workflow identity rejected", "Release registration does not match game", "Trusted GitHub App unavailable", "Release invocation rejected", "Reviewed build/test steps rejected", "Completed build artifact rejected", "Artifact release marker or proof asset missing", "Trusted release verification failed"];
-              def statuses: ["CREATED", "DEPLOYING", "DEPLOYED", "RECOVERY_REQUIRED", "COMPLETED", "UNCHANGED_PROOF", "IN_FLIGHT", "CONFLICT", "ACQUIRED"];
+              def statuses: ["CREATED", "DEPLOYING", "DEPLOYED", "RECOVERY_REQUIRED", "COMPLETED", "READY_FOR_UPDATE", "UNCHANGED_PROOF", "IN_FLIGHT", "CONFLICT", "ACQUIRED"];
               if type != "object" then "UNRECOGNIZED_RESPONSE"
               elif .error as $e | errors | index($e) != null then .error
               elif .status as $s | statuses | index($s) != null then .status
@@ -84,7 +84,7 @@ jobs:
             # A second exact allowlist prevents multiline/malformed JSON from
             # becoming an Actions command or leaking untrusted response text.
             case "$detail" in
-              "Trusted publisher is disabled"|"Trusted publisher is not configured"|"POST required"|"Release authentication required"|"Invalid release request"|"Release target not registered"|"Release workflow identity rejected"|"Release registration does not match game"|"Trusted GitHub App unavailable"|"Release invocation rejected"|"Reviewed build/test steps rejected"|"Completed build artifact rejected"|"Artifact release marker or proof asset missing"|"Trusted release verification failed"|CREATED|DEPLOYING|DEPLOYED|RECOVERY_REQUIRED|COMPLETED|UNCHANGED_PROOF|IN_FLIGHT|CONFLICT|ACQUIRED) ;;
+              "Trusted publisher is disabled"|"Trusted publisher is not configured"|"POST required"|"Release authentication required"|"Invalid release request"|"Release target not registered"|"Release workflow identity rejected"|"Release registration does not match game"|"Trusted GitHub App unavailable"|"Release invocation rejected"|"Reviewed build/test steps rejected"|"Completed build artifact rejected"|"Artifact release marker or proof asset missing"|"Trusted release verification failed"|CREATED|DEPLOYING|DEPLOYED|RECOVERY_REQUIRED|COMPLETED|READY_FOR_UPDATE|UNCHANGED_PROOF|IN_FLIGHT|CONFLICT|ACQUIRED) ;;
               *) detail=UNRECOGNIZED_RESPONSE ;;
             esac
             printf '%s HTTP %s: %s\n' "$label" "$code" "$detail"
@@ -145,9 +145,8 @@ jobs:
             exit 0
           fi
           # An already completed but mismatched receipt is never safe to retry.
-          # Pilot-only: a prior different deployment requires a separately
-          # verified previous-receipt transition, not an unverified status.
-          jq -e '.status == "CREATED" and .sha == null' "$status_response" >/dev/null 2>&1 || {
+          # A next generation must bind exactly to this reviewed predecessor build.
+          jq -e --slurpfile req "$request" '(.status == "CREATED" and .sha == null) or (.status == "READY_FOR_UPDATE" and .sha == $req[0].sourceSha and .buildRunId == $req[0].buildRunId and .artifactId == $req[0].artifactId and .artifactDigest == $req[0].artifactDigest and (.previousSha | type == "string" and test("^[a-f0-9]{40}$")) and .previousSha != .sha and (.previousDeploymentId | type == "string" and test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")))' "$status_response" >/dev/null 2>&1 || {
             printf 'Publisher status not safe for a new release; stopped.\n'
             exit 1
           }

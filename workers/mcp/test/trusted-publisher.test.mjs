@@ -142,7 +142,22 @@ async function request(overrides = {}, claims = {}, endpoint = '/release') {
   });
 }
 
-function scenario(bad = '') {
+function scenario(bad = '', previous = null) {
+  const sourceSha = previous ? 'e'.repeat(40) : body.sourceSha;
+  const marker = `${sourceSha}\n`;
+  const proof = previous ? '<html>next actual asset</html>' : '<html>new actual asset</html>';
+  const archive = zip([
+    ['modules/main.mjs', 'export default {fetch(){return new Response("ok")}}'],
+    ['assets/pgs-build-id.txt', marker],
+    ['assets/index.html', proof],
+  ]);
+  const artifactDigest = `sha256:${createHash('sha256').update(archive).digest('hex')}`;
+  const versionId = previous
+    ? '55555555-5555-4555-8555-555555555555'
+    : '11111111-1111-4111-8111-111111111111';
+  const deploymentId = previous
+    ? '66666666-6666-4666-8666-666666666666'
+    : '22222222-2222-4222-8222-222222222222';
   const objects = new Map();
   const config = {
     TRUSTED_PUBLISHER_ENABLED: 'true',
@@ -181,9 +196,9 @@ function scenario(bad = '') {
     ownerId: 'owner',
     repo: 'progamestore-online/test-game',
     repoId: 123,
-    phase: 'CREATED',
-    receipt: null,
-    artifactSha: null,
+    phase: previous ? 'DEPLOYED' : 'CREATED',
+    receipt: previous,
+    artifactSha: previous?.sha ?? null,
   };
   let activations = 0,
     uploads = 0,
@@ -196,10 +211,13 @@ function scenario(bad = '') {
     async getRelease() {
       return structuredClone(state);
     },
-    async beginRelease() {
+    async beginRelease(_game, _owner, incoming, expected) {
       if (state.phase === 'RECOVERY_REQUIRED') return { status: 'RECOVERY_REQUIRED' };
       if (state.phase === 'DEPLOYING') return { status: 'IN_FLIGHT' };
-      if (state.phase === 'DEPLOYED') return { status: 'COMPLETED', receipt: state.receipt };
+      if (state.phase === 'DEPLOYED' && state.receipt.sha === incoming)
+        return { status: 'COMPLETED', receipt: state.receipt };
+      if (state.phase === 'DEPLOYED') assert.deepEqual(expected, state.receipt);
+      if (bad === 'stale-generation') return { status: 'CONFLICT' };
       state.phase = 'DEPLOYING';
       state.artifactSha = sourceSha;
       state.attemptId = 'attempt-1';
@@ -226,6 +244,8 @@ function scenario(bad = '') {
       assert.equal(receipt.deploymentId, deploymentId);
       state.phase = 'DEPLOYED';
       state.receipt = receipt;
+      delete state.attemptId;
+      delete state.pendingEvidence;
     },
     async finishRelease(_g, sha, attempt, receipt) {
       assert.equal(sha, sourceSha);
@@ -234,6 +254,8 @@ function scenario(bad = '') {
       assert.deepEqual(receipt.evidence, state.pendingEvidence);
       state.phase = 'DEPLOYED';
       state.receipt = receipt;
+      delete state.attemptId;
+      delete state.pendingEvidence;
     },
     async failRelease() {
       state.phase = 'RECOVERY_REQUIRED';
@@ -275,6 +297,14 @@ function scenario(bad = '') {
           head_repository: { id: 123 },
         });
       if (path.endsWith('/commits/main')) return Response.json({ sha: sourceSha });
+      if (previous && path.endsWith(`/compare/${previous.sha}...${sourceSha}`))
+        return Response.json({
+          status: bad === 'non-descendant' ? 'diverged' : 'ahead',
+          ahead_by: 1,
+          behind_by: bad === 'non-descendant' ? 1 : 0,
+          base_commit: { sha: previous.sha },
+          merge_base_commit: { sha: previous.sha },
+        });
       if (path.includes('/contents/'))
         return Response.json({
           type: 'file',
@@ -380,13 +410,21 @@ function scenario(bad = '') {
             ? bad === 'wrong-asset'
               ? 'wrong'
               : proof
-            : '<html>old asset</html>',
+            : previous
+              ? bad === 'prior-proof-drift' ||
+                (bad === 'fenced-drift' && fenceCount > 0) ||
+                (bad === 'activation-drift' && uploads > 0)
+                ? 'drift'
+                : '<html>new actual asset</html>'
+              : '<html>old asset</html>',
         );
       if (path === '/pgs-build-id.txt')
         return new Response(
           bad === 'wrong-marker' || (bad === 'propagation' && ++markerReads === 1)
             ? 'wrong'
-            : marker,
+            : previous && !activations
+              ? `${previous.sha}\n`
+              : marker,
         );
     }
     if (u.hostname === 'api.cloudflare.com') {
@@ -454,6 +492,8 @@ function scenario(bad = '') {
         assert.equal(JSON.parse(init.body).versions[0].version_id, versionId);
         return Response.json({ success: true, result: { id: deploymentId } });
       }
+      if (previous && path.endsWith(`/versions/${previous.evidence.versionId}`))
+        return Response.json({ success: true, result: { id: previous.evidence.versionId } });
       if (path.endsWith(`/versions/${versionId}`))
         return Response.json({ success: true, result: { id: versionId } });
       if (path.endsWith('/deployments') && bad === 'propagation' && ++deploymentReads === 1)
@@ -475,9 +515,14 @@ function scenario(bad = '') {
           result: {
             deployments: [
               {
-                id: deploymentId,
+                id: previous && !activations ? previous.deploymentId : deploymentId,
                 strategy: 'percentage',
-                versions: [{ version_id: versionId, percentage: 100 }],
+                versions: [
+                  {
+                    version_id: previous && !activations ? previous.evidence.versionId : versionId,
+                    percentage: 100,
+                  },
+                ],
               },
             ],
           },
@@ -489,6 +534,7 @@ function scenario(bad = '') {
     config,
     registry,
     fetcher,
+    overrides: { sourceSha, artifactDigest },
     get state() {
       return state;
     },
@@ -719,4 +765,101 @@ test('post-activation read-only polling accepts propagation only after all exact
   assert.equal(wrong.activations, 1);
   assert.equal(wrong.uploads, 1);
   assert.equal(wrong.state.phase, 'RECOVERY_REQUIRED');
+});
+
+test('verified existing-worker update requires exact prior receipt, approved new source and safe status, then completes once', async () => {
+  const first = scenario();
+  const firstResponse = await handleTrustedPublisher(
+    await request(),
+    first.config,
+    first.registry,
+    first.fetcher,
+  );
+  assert.equal(firstResponse.status, 200);
+  const previous = (await firstResponse.json()).receipt;
+  const next = scenario('', previous);
+  const read = await handleTrustedPublisher(
+    await request(next.overrides, {}, '/release/status'),
+    next.config,
+    next.registry,
+    next.fetcher,
+  );
+  assert.equal(read.status, 200);
+  assert.deepEqual(await read.json(), {
+    status: 'READY_FOR_UPDATE',
+    sha: next.overrides.sourceSha,
+    previousSha: previous.sha,
+    previousDeploymentId: previous.deploymentId,
+    buildRunId: 7,
+    artifactId: 42,
+    artifactDigest: next.overrides.artifactDigest,
+  });
+  assert.equal(next.uploads, 0);
+  const update = await handleTrustedPublisher(
+    await request(next.overrides),
+    next.config,
+    next.registry,
+    next.fetcher,
+  );
+  assert.equal(update.status, 200, JSON.stringify(await update.clone().json()));
+  assert.equal((await update.json()).receipt.sha, next.overrides.sourceSha);
+  assert.equal(next.uploads, 1);
+  assert.equal(next.activations, 1);
+  const replay = await handleTrustedPublisher(
+    await request(next.overrides),
+    next.config,
+    next.registry,
+    next.fetcher,
+  );
+  assert.equal(replay.status, 200);
+  assert.equal(next.activations, 1);
+  assert.equal(
+    (await handleTrustedPublisher(await request(), next.config, next.registry, next.fetcher))
+      .status,
+    403,
+  );
+  assert.equal(
+    (
+      await handleTrustedPublisher(
+        await request({ ...next.overrides, artifactId: 999 }),
+        next.config,
+        next.registry,
+        next.fetcher,
+      )
+    ).status,
+    409,
+  );
+  assert.equal(next.activations, 1);
+});
+
+test('existing-worker update stops on non-descendant, unverified prior proof, stale acquisition and drift before activation', async () => {
+  const first = scenario();
+  const previous = (
+    await (
+      await handleTrustedPublisher(await request(), first.config, first.registry, first.fetcher)
+    ).json()
+  ).receipt;
+  for (const bad of [
+    'non-descendant',
+    'prior-proof-drift',
+    'stale-generation',
+    'fenced-drift',
+    'activation-drift',
+    'workflow-blob',
+    'failed-build',
+  ]) {
+    const next = scenario(bad, previous);
+    const update = await handleTrustedPublisher(
+      await request(next.overrides),
+      next.config,
+      next.registry,
+      next.fetcher,
+    );
+    assert.ok(
+      [403, 409].includes(update.status),
+      bad + JSON.stringify(await update.clone().json()),
+    );
+    assert.equal(next.activations, 0, bad);
+    assert.equal(next.uploads, bad === 'activation-drift' ? 1 : 0, bad);
+  }
 });

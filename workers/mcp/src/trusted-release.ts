@@ -125,7 +125,12 @@ export interface ReleaseState extends ReleaseTarget {
 }
 export interface ReleaseStore {
   getRelease(gameId: string): Promise<ReleaseState | null>;
-  beginRelease(gameId: string, ownerId: string, sha: string): Promise<ReleaseAcquisitionResult>;
+  beginRelease(
+    gameId: string,
+    ownerId: string,
+    sha: string,
+    expectedPrevious?: ReleaseReceipt,
+  ): Promise<ReleaseAcquisitionResult>;
   finishRelease(
     gameId: string,
     sha: string,
@@ -705,6 +710,7 @@ export class CloudflareWorkerProvider {
     sourceSha: string,
     changedAsset: { path: string; previousSha256: string | null },
     beforeActivate?: (versionId: string) => Promise<void>,
+    beforeProviderWrite?: () => Promise<void>,
   ): Promise<{ versionId: string; deploymentId: string; routeId: string }> {
     const r = this.registered;
     let stage: ProviderPublishStage = 'VERIFY_TARGET';
@@ -749,6 +755,7 @@ export class CloudflareWorkerProvider {
       stage = 'VERSION_METADATA';
       // Validate all version metadata before the first provider write.
       await this.createAssetMetadata(r, 'preflight-only');
+      if (beforeProviderWrite) await beforeProviderWrite();
       stage = 'ASSET_MANIFEST';
       const completion = await uploadCloudflareAssets(
         r,
@@ -794,6 +801,7 @@ export class CloudflareWorkerProvider {
         return result.result.id;
       };
       stage = 'VERSION_UPLOAD';
+      if (beforeProviderWrite) await beforeProviderWrite();
       const versionId = await post(`${base}/versions`, form);
       stage = 'ACTIVE_TARGET_AFTER_UPLOAD';
       // Uploading a version does not change traffic. Re-read the active DO

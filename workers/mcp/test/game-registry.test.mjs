@@ -538,7 +538,29 @@ test('authentic uploaded version checkpoint fences the recovery receipt and cann
   assert.deepEqual((await store.beginRelease('new-game', 'owner', sha)).receipt, receipt);
   await assert.rejects(store.reconcileRelease('new-game', sha, attempt, receipt), /STALE_ATTEMPT/);
   const nextSha = 'b'.repeat(40);
-  const next = (await store.beginRelease('new-game', 'owner', nextSha)).attemptId;
+  assert.equal((await store.beginRelease('new-game', 'owner', nextSha)).status, 'CONFLICT');
+  assert.equal(
+    (await store.beginRelease('new-game', 'owner', nextSha, { ...receipt, deploymentId: 'forged' }))
+      .status,
+    'CONFLICT',
+  );
+  const next = (await store.beginRelease('new-game', 'owner', nextSha, receipt)).attemptId;
+  assert.ok(next);
+  assert.equal(
+    (await store.beginRelease('new-game', 'owner', nextSha, receipt)).status,
+    'IN_FLIGHT',
+  );
+  assert.equal(
+    (await store.beginRelease('new-game', 'owner', 'c'.repeat(40), receipt)).status,
+    'CONFLICT',
+  );
+  const prior = db
+    .prepare(
+      'SELECT receipt, successor_attempt_id FROM trusted_release_history WHERE game_id=? AND source_sha=?',
+    )
+    .get('new-game', sha);
+  assert.deepEqual(JSON.parse(prior.receipt), receipt);
+  assert.equal(prior.successor_attempt_id, next);
   const nextEvidence = { ...evidence, versionId: '33333333-3333-4333-8333-333333333333' };
   const nextReceipt = {
     ...receipt,
@@ -550,6 +572,14 @@ test('authentic uploaded version checkpoint fences the recovery receipt and cann
   await store.finishRelease('new-game', nextSha, next, nextReceipt);
   assert.deepEqual((await store.getRelease('new-game')).receipt, nextReceipt);
   assert.deepEqual((await store.beginRelease('new-game', 'owner', nextSha)).receipt, nextReceipt);
+  assert.equal(
+    (await store.beginRelease('new-game', 'owner', sha, nextReceipt)).status,
+    'CONFLICT',
+  );
+  assert.equal(
+    (await store.beginRelease('new-game', 'owner', 'c'.repeat(40), receipt)).status,
+    'CONFLICT',
+  );
 });
 
 async function recoveryRegistry(env = { TRUSTED_PUBLISHER_ENABLED: 'false' }, pending = false) {

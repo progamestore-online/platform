@@ -82,6 +82,10 @@ export class GameRegistry extends DurableObject {
       ctx.storage.sql.exec('ALTER TABLE trusted_releases ADD COLUMN pending_evidence TEXT');
     if (!releaseColumns.some((column) => column.name === 'evidence'))
       ctx.storage.sql.exec('ALTER TABLE trusted_releases ADD COLUMN evidence TEXT');
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS trusted_release_history (
+      game_id TEXT NOT NULL, source_sha TEXT NOT NULL, receipt TEXT NOT NULL,
+      successor_attempt_id TEXT NOT NULL, PRIMARY KEY(game_id, source_sha)
+    )`);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS trusted_release_abandonments (
       attempt_id TEXT PRIMARY KEY, game_id TEXT NOT NULL, failed_sha TEXT NOT NULL,
       owner_id TEXT NOT NULL, confirmation_digest TEXT NOT NULL, evidence TEXT NOT NULL,
@@ -364,6 +368,7 @@ export class GameRegistry extends DurableObject {
     gameId: string,
     ownerId: string,
     sha: string,
+    expectedPrevious?: ReleaseReceipt,
   ): Promise<ReleaseAcquisitionResult> {
     const target = await this.getRelease(gameId);
     if (!target || target.ownerId !== ownerId) throw new Error('Release target not allowed');
@@ -438,7 +443,40 @@ export class GameRegistry extends DurableObject {
           attemptId: current.attemptId,
           leaseExpiresAt: current.leaseExpiresAt,
         };
+      // Only the production handler may transition a completed generation, using
+      // the exact independently verified previous receipt read before this CAS.
+      if (
+        sql
+          .exec(
+            'SELECT source_sha FROM trusted_release_history WHERE game_id = ? AND source_sha = ?',
+            gameId,
+            sha,
+          )
+          .toArray().length
+      )
+        return { status: 'CONFLICT', existingPhase: 'HISTORICAL' };
       const attemptId = crypto.randomUUID();
+      if (current?.phase === 'DEPLOYED') {
+        if (
+          !expectedPrevious?.evidence ||
+          !current.evidence ||
+          expectedPrevious.source !== 'automatic' ||
+          expectedPrevious.sha !== current.sha ||
+          expectedPrevious.deploymentId !== current.deploymentId ||
+          expectedPrevious.deployedAt !== current.deployedAt ||
+          JSON.stringify(expectedPrevious.evidence) !== current.evidence
+        )
+          return { status: 'CONFLICT', existingPhase: current.phase };
+        sql.exec(
+          'INSERT INTO trusted_release_history(game_id, source_sha, receipt, successor_attempt_id) VALUES (?, ?, ?, ?)',
+          gameId,
+          current.sha,
+          JSON.stringify(expectedPrevious),
+          attemptId,
+        );
+      } else if (expectedPrevious || (current && current.phase !== 'CREATED')) {
+        return { status: 'CONFLICT', existingPhase: current?.phase ?? 'CREATED' };
+      }
       const row = sql
         .exec<{ leaseExpiresAt: number }>(
           `INSERT INTO trusted_releases(game_id, phase, artifact_sha, attempt_id, lease_expires_at)
