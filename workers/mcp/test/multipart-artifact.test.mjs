@@ -1029,9 +1029,8 @@ test('wrong registry identity, operator policy, provider binding/route baseline 
   assert.equal(s.writes, 0);
 });
 
-const { MultipartProviderLedger, validateMultipartProviderBuckets } = await import(
-  '../src/multipart-provider-plan.ts'
-);
+const { MultipartProviderLedger, validateMultipartProviderBuckets, multipartRetainedPolicyDigest } =
+  await import('../src/multipart-provider-plan.ts');
 function providerLedger(a) {
   const db = a.db;
   return new MultipartProviderLedger({
@@ -1069,7 +1068,13 @@ test('durable provider manifest planning one real 52MiB shard per step, seals ex
     const result = await l.planNext(a.identity, input(f, s), guard);
     assert.equal(result.ordinal, n + 1);
   }
-  const sealed = await l.seal(a.identity, input(f, s), { mode: 'none' }, guard);
+  const sealed = await l.seal(
+    a.identity,
+    input(f, s),
+    { mode: 'none' },
+    await multipartRetainedPolicyDigest({ mode: 'none' }),
+    guard,
+  );
   assert.equal(Object.keys(sealed.manifest).length, 21);
   assert.ok(sealed.entries.reduce((n, e) => n + e.size, 0) > 52 * MiB);
   const probe = mockAssets(f, { bad: 'empty' });
@@ -1088,10 +1093,22 @@ test('durable provider manifest planning one real 52MiB shard per step, seals ex
     () => validateMultipartProviderBuckets(sealed.entries, [[key], [key]]),
     /duplicate/,
   );
-  const intent = l.beginEffect(a.identity, sealed.manifestSha256, 'SESSION', 0);
-  assert.throws(() => l.beginEffect(a.identity, sealed.manifestSha256, 'SESSION', 0), /conflict/);
+  const intent = l.beginEffect(
+    a.identity,
+    sealed.manifestSha256,
+    'SESSION',
+    0,
+    sealed.retainedSha256,
+  );
+  assert.throws(
+    () => l.beginEffect(a.identity, sealed.manifestSha256, 'SESSION', 0, sealed.retainedSha256),
+    /conflict/,
+  );
   assert.equal(l.markUncertain(a.identity, intent).status, 'RECOVERY_REQUIRED');
-  assert.throws(() => l.beginEffect(a.identity, sealed.manifestSha256, 'SESSION', 0), /conflict/);
+  assert.throws(
+    () => l.beginEffect(a.identity, sealed.manifestSha256, 'SESSION', 0, sealed.retainedSha256),
+    /conflict/,
+  );
   assert.equal(a.db.prepare('SELECT count(*) AS n FROM multipart_provider_effects').get().n, 1);
   assert.equal(a.db.prepare('SELECT phase FROM trusted_releases').get().phase, 'DEPLOYING');
 });
@@ -1108,7 +1125,16 @@ test('provider plan requires completed exact staging, actual bytes and retained 
   await assert.rejects(l.planNext(a.identity, input(f, s), guard), /checksum/);
   old[0] ^= 1;
   await l.planNext(a.identity, input(f, s), guard);
-  await assert.rejects(l.seal(a.identity, input(f, s), { mode: 'none' }, guard), /incomplete/);
+  await assert.rejects(
+    l.seal(
+      a.identity,
+      input(f, s),
+      { mode: 'none' },
+      await multipartRetainedPolicyDigest({ mode: 'none' }),
+      guard,
+    ),
+    /incomplete/,
+  );
   await l.planNext(a.identity, input(f, s), guard);
   for (const retained of [
     undefined,
@@ -1118,16 +1144,39 @@ test('provider plan requires completed exact staging, actual bytes and retained 
       files: [{ path: 'assets/unavailable.mp3', size: 1, sha256: 'a'.repeat(64) }],
     },
   ])
-    await assert.rejects(l.seal(a.identity, input(f, s), retained, guard));
-  assert.throws(() => l.beginEffect(a.identity, 'f'.repeat(64), 'SESSION', 0), /conflict/);
-  const actual = f.index.parts[0].files.find((x) => x.path === 'assets/opaque-test.mp3');
-  const plan = await l.seal(a.identity, input(f, s), { mode: 'required', files: [actual] }, guard);
+    await assert.rejects(l.seal(a.identity, input(f, s), retained, 'e'.repeat(64), guard));
   assert.throws(
-    () => l.beginEffect({ ...a.identity, ownerId: 'foreign' }, plan.manifestSha256, 'SESSION', 0),
+    () => l.beginEffect(a.identity, 'f'.repeat(64), 'SESSION', 0, 'e'.repeat(64)),
+    /conflict/,
+  );
+  const actual = f.index.parts[0].files.find((x) => x.path === 'assets/opaque-test.mp3');
+  await assert.rejects(
+    l.seal(a.identity, input(f, s), { mode: 'required', files: [actual] }, 'e'.repeat(64), guard),
+    /Operator retained policy mismatch/,
+  );
+  const plan = await l.seal(
+    a.identity,
+    input(f, s),
+    { mode: 'required', files: [actual] },
+    await multipartRetainedPolicyDigest({ mode: 'required', files: [actual] }),
+    guard,
+  );
+  assert.throws(
+    () =>
+      l.beginEffect(
+        { ...a.identity, ownerId: 'foreign' },
+        plan.manifestSha256,
+        'SESSION',
+        0,
+        plan.retainedSha256,
+      ),
     /fence/,
   );
   a.db.exec("UPDATE trusted_releases SET lease_expires_at=unixepoch('now')-1");
-  assert.throws(() => l.beginEffect(a.identity, plan.manifestSha256, 'SESSION', 0), /fence/);
+  assert.throws(
+    () => l.beginEffect(a.identity, plan.manifestSha256, 'SESSION', 0, plan.retainedSha256),
+    /fence/,
+  );
 });
 
 test('incremental provider plan includes every synthetic 2304-file release asset and exact MIME/provider digest dedup', async () => {
@@ -1137,11 +1186,331 @@ test('incremental provider plan includes every synthetic 2304-file release asset
     l = await finishStaging(f, s, a),
     guard = async () => {};
   for (let n = 0; n < f.index.parts.length; n++) await l.planNext(a.identity, input(f, s), guard);
-  const sealed = await l.seal(a.identity, input(f, s), { mode: 'none' }, guard);
+  const sealed = await l.seal(
+    a.identity,
+    input(f, s),
+    { mode: 'none' },
+    await multipartRetainedPolicyDigest({ mode: 'none' }),
+    guard,
+  );
   assert.equal(sealed.entries.length, 2303);
   assert.equal(Object.keys(sealed.manifest).length, 2303);
   assert.ok(new Set(sealed.entries.map((e) => e.hash)).size < sealed.entries.length);
   const probe = mockAssets(f, { bad: 'empty' });
   const uploaded = await uploadFixture(f, s, probe);
   assert.deepEqual(sealed.manifest, { ...uploaded.manifest });
+});
+
+const { MultipartSessionCustody } = await import('../src/multipart-session-custody.ts');
+const fakeJwt = (label, exp = Math.floor(Date.now() / 1000) + 3600) =>
+  `${Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url')}.${Buffer.from(JSON.stringify({ exp, label })).toString('base64url')}.${Buffer.from(`synthetic-signature-${label}`).toString('base64url')}`;
+async function fakeCustody() {
+  return new MultipartSessionCustody(
+    await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, [
+      'encrypt',
+      'decrypt',
+    ]),
+    'synthetic-key',
+  );
+}
+function fakeProviderResponse(url, status, result) {
+  const r = Response.json({ success: true, result }, { status });
+  Object.defineProperty(r, 'url', { value: url });
+  return r;
+}
+async function sealedFixture() {
+  const f = fixture(),
+    s = storage(),
+    a = stageLedgerFixture(f, s),
+    l = await finishStaging(f, s, a),
+    guard = async () => {};
+  for (let n = 0; n < f.index.parts.length; n++) await l.planNext(a.identity, input(f, s), guard);
+  const retained = { mode: 'none' },
+    approved = await multipartRetainedPolicyDigest(retained);
+  const plan = await l.seal(a.identity, input(f, s), retained, approved, guard);
+  return { a, l, plan, guard, custody: await fakeCustody() };
+}
+test('encrypted custody binds exact context, short expiry, fingerprint and nonextractable key; rejects tamper and wrong key', async () => {
+  const custody = await fakeCustody(),
+    context = {
+      attemptId,
+      registrationSha256: 'a'.repeat(64),
+      baselineSha256: 'b'.repeat(64),
+      manifestSha256: 'c'.repeat(64),
+      retainedSha256: 'd'.repeat(64),
+      bucketsSha256: 'e'.repeat(64),
+      kind: 'upload',
+    },
+    token = fakeJwt('upload');
+  const lease = Date.now() + 60000,
+    e = await custody.seal(token, context, lease);
+  assert.equal(e.expiresAt, lease);
+  assert.equal(e.fingerprint, hash(Buffer.from(token)));
+  assert.equal(JSON.stringify(e).includes(token), false);
+  let used = 0;
+  await custody.use(e, context, lease, async (jwt) => {
+    assert.equal(jwt, token);
+    used++;
+  });
+  assert.equal(used, 1);
+  for (const envelope of [
+    { ...e, ciphertext: (e.ciphertext[0] === 'A' ? 'B' : 'A') + e.ciphertext.slice(1) },
+    { ...e, expiresAt: e.expiresAt + 1 },
+    { ...e, fingerprint: 'f'.repeat(64) },
+  ])
+    await assert.rejects(
+      custody.use(envelope, context, lease, async () => {
+        used++;
+      }),
+      /custody rejected/,
+    );
+  await assert.rejects(
+    custody.use(e, { ...context, kind: 'completion' }, lease, async () => {
+      used++;
+    }),
+    /custody rejected/,
+  );
+  await assert.rejects(
+    (await fakeCustody()).use(e, context, lease, async () => {
+      used++;
+    }),
+    /custody rejected/,
+  );
+  await assert.rejects(
+    custody.use(e, context, Date.now() - 1, async () => {
+      used++;
+    }),
+    /custody rejected/,
+  );
+  await assert.rejects(
+    custody.seal(fakeJwt('expired', Math.floor(Date.now() / 1000) - 1), context, lease),
+    /custody rejected/,
+  );
+  assert.equal(used, 1);
+});
+test('exact retained policy, session and ordered single-consumption bucket intents produce encrypted completion only, no deployment', async () => {
+  const { a, l, plan, guard, custody } = await sealedFixture(),
+    upload = fakeJwt('upload'),
+    completion = fakeJwt('completion');
+  const keys = [...new Set(plan.entries.map((e) => e.hash))];
+  assert.ok(keys.length >= 2);
+  assert.throws(
+    () => l.beginEffect(a.identity, plan.manifestSha256, 'SESSION', 0, 'e'.repeat(64)),
+    /conflict/,
+  );
+  const intent = l.beginEffect(a.identity, plan.manifestSha256, 'SESSION', 0, plan.retainedSha256);
+  const first = await l.recordVerifiedResponse(
+    a.identity,
+    intent,
+    a.ctx.config,
+    custody,
+    plan.retainedSha256,
+    guard,
+    async (x) => {
+      assert.equal(x.operation, 'SESSION');
+      assert.equal(
+        x.url,
+        `https://api.cloudflare.com/client/v4/accounts/${account}/workers/scripts/${workerName}/assets-upload-session`,
+      );
+      return fakeProviderResponse(x.url, 200, { jwt: upload, buckets: [[keys[0]], [keys[1]]] });
+    },
+  );
+  assert.equal(first.status, 'SESSION_VERIFIED');
+  let row = a.db.prepare('SELECT * FROM multipart_provider_plan').get();
+  assert.equal(JSON.stringify(row).includes(upload), false);
+  assert.equal(row.session_digest, hash(Buffer.from(upload)));
+  assert.ok(row.upload_envelope);
+  assert.throws(
+    () => l.beginEffect(a.identity, plan.manifestSha256, 'BUCKET', 1, plan.retainedSha256),
+    /conflict/,
+  );
+  const b0 = l.beginEffect(a.identity, plan.manifestSha256, 'BUCKET', 0, plan.retainedSha256);
+  let used = 0;
+  await l.useBucketCredential(a.identity, b0, custody, guard, async (jwt, hashes) => {
+    assert.equal(jwt, upload);
+    assert.deepEqual(hashes, [keys[0]]);
+    used++;
+  });
+  await assert.rejects(
+    l.useBucketCredential(a.identity, b0, custody, guard, async () => {
+      used++;
+    }),
+    /unavailable/,
+  );
+  assert.equal(used, 1);
+  assert.equal(
+    (
+      await l.recordVerifiedResponse(
+        a.identity,
+        b0,
+        a.ctx.config,
+        custody,
+        plan.retainedSha256,
+        guard,
+        async (x) => {
+          assert.equal(
+            x.url,
+            `https://api.cloudflare.com/client/v4/accounts/${account}/workers/assets/upload?base64=true`,
+          );
+          return fakeProviderResponse(x.url, 202, {});
+        },
+      )
+    ).status,
+    'SESSION_VERIFIED',
+  );
+  const b1 = l.beginEffect(a.identity, plan.manifestSha256, 'BUCKET', 1, plan.retainedSha256);
+  await l.useBucketCredential(a.identity, b1, custody, guard, async (jwt, hashes) => {
+    assert.equal(jwt, upload);
+    assert.deepEqual(hashes, [keys[1]]);
+    used++;
+  });
+  const last = await l.recordVerifiedResponse(
+    a.identity,
+    b1,
+    a.ctx.config,
+    custody,
+    plan.retainedSha256,
+    guard,
+    async (x) => fakeProviderResponse(x.url, 201, { jwt: completion }),
+  );
+  assert.equal(last.status, 'ASSETS_STAGED_NOT_DEPLOYED');
+  assert.equal(used, 2);
+  row = a.db.prepare('SELECT * FROM multipart_provider_plan').get();
+  assert.equal(row.upload_envelope, null);
+  assert.ok(row.completion_envelope);
+  assert.equal(JSON.stringify(row).includes(completion), false);
+  assert.equal(JSON.parse(row.completion_envelope).fingerprint, hash(Buffer.from(completion)));
+  assert.equal(a.db.prepare('SELECT phase FROM trusted_releases').get().phase, 'DEPLOYING');
+  assert.equal(
+    a.db
+      .prepare("SELECT COUNT(*) AS n FROM multipart_provider_effects WHERE outcome='VERIFIED'")
+      .get().n,
+    3,
+  );
+});
+test('session no missing assets stores encrypted completion; wrong status, unknown bucket, wrong endpoint and unclaimed bucket fail closed', async () => {
+  let x = await sealedFixture();
+  let intent = x.l.beginEffect(
+    x.a.identity,
+    x.plan.manifestSha256,
+    'SESSION',
+    0,
+    x.plan.retainedSha256,
+  );
+  const done = await x.l.recordVerifiedResponse(
+    x.a.identity,
+    intent,
+    x.a.ctx.config,
+    x.custody,
+    x.plan.retainedSha256,
+    x.guard,
+    async (e) => fakeProviderResponse(e.url, 200, { jwt: fakeJwt('empty'), buckets: [] }),
+  );
+  assert.equal(done.status, 'ASSETS_STAGED_NOT_DEPLOYED');
+  for (const bad of ['status', 'hash', 'endpoint', 'unclaimed']) {
+    x = await sealedFixture();
+    intent = x.l.beginEffect(
+      x.a.identity,
+      x.plan.manifestSha256,
+      'SESSION',
+      0,
+      x.plan.retainedSha256,
+    );
+    const firstKey = x.plan.entries[0].hash;
+    if (bad === 'unclaimed') {
+      await x.l.recordVerifiedResponse(
+        x.a.identity,
+        intent,
+        x.a.ctx.config,
+        x.custody,
+        x.plan.retainedSha256,
+        x.guard,
+        async (e) =>
+          fakeProviderResponse(e.url, 200, { jwt: fakeJwt('upload'), buckets: [[firstKey]] }),
+      );
+      intent = x.l.beginEffect(
+        x.a.identity,
+        x.plan.manifestSha256,
+        'BUCKET',
+        0,
+        x.plan.retainedSha256,
+      );
+    }
+    await assert.rejects(
+      x.l.recordVerifiedResponse(
+        x.a.identity,
+        intent,
+        x.a.ctx.config,
+        x.custody,
+        x.plan.retainedSha256,
+        x.guard,
+        async (e) =>
+          fakeProviderResponse(
+            bad === 'endpoint' ? 'https://evil.invalid/' : e.url,
+            bad === 'status' ? 201 : bad === 'unclaimed' ? 201 : 200,
+            bad === 'unclaimed'
+              ? { jwt: fakeJwt('completion') }
+              : { jwt: fakeJwt('upload'), buckets: [[bad === 'hash' ? 'e'.repeat(32) : firstKey]] },
+          ),
+      ),
+      /uncertain/,
+    );
+    const row = x.a.db.prepare('SELECT * FROM multipart_provider_plan').get();
+    assert.equal(row.state, 'RECOVERY_REQUIRED');
+    assert.equal(row.upload_envelope, null);
+    assert.equal(row.completion_envelope, null);
+    assert.throws(
+      () =>
+        x.l.beginEffect(x.a.identity, x.plan.manifestSha256, 'SESSION', 0, x.plan.retainedSha256),
+      /conflict/,
+    );
+  }
+});
+
+test('concurrent response read claim cannot invoke the authenticated adapter twice or lock the genuine in-flight response', async () => {
+  const x = await sealedFixture(),
+    intent = x.l.beginEffect(
+      x.a.identity,
+      x.plan.manifestSha256,
+      'SESSION',
+      0,
+      x.plan.retainedSha256,
+    );
+  let entered, finish;
+  const inFlight = new Promise((r) => (entered = r)),
+    hold = new Promise((r) => (finish = r));
+  let calls = 0;
+  const first = x.l.recordVerifiedResponse(
+    x.a.identity,
+    intent,
+    x.a.ctx.config,
+    x.custody,
+    x.plan.retainedSha256,
+    x.guard,
+    async (e) => {
+      calls++;
+      entered();
+      await hold;
+      return fakeProviderResponse(e.url, 200, { jwt: fakeJwt('ready'), buckets: [] });
+    },
+  );
+  await inFlight;
+  await assert.rejects(
+    x.l.recordVerifiedResponse(
+      x.a.identity,
+      intent,
+      x.a.ctx.config,
+      x.custody,
+      x.plan.retainedSha256,
+      x.guard,
+      async () => {
+        calls++;
+        throw new Error('Must not read twice');
+      },
+    ),
+    /uncertain/,
+  );
+  assert.equal(calls, 1);
+  finish();
+  assert.equal((await first).status, 'ASSETS_STAGED_NOT_DEPLOYED');
 });
