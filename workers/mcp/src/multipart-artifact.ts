@@ -691,6 +691,15 @@ export async function openStagedMultipart(input: StagedInput) {
     initial.index.parts.flatMap((p) => p.files.map((f) => Object.freeze({ ...f }))),
   );
   const summary = Object.freeze({ ...initial.summary });
+  const parts = Object.freeze(
+    initial.index.parts.map((p) =>
+      Object.freeze({
+        ordinal: p.ordinal,
+        artifactDigest: p.artifactDigest,
+        paths: Object.freeze(p.files.map((f) => f.path)),
+      }),
+    ),
+  );
   const knownPaths = new Set(files.map((f) => f.path));
   const walk = async (
     paths: ReadonlySet<string> | undefined,
@@ -722,7 +731,7 @@ export async function openStagedMultipart(input: StagedInput) {
           await visit(Object.freeze({ ...file }), decoded.get(file.path)!);
     }
   };
-  return Object.freeze({ summary, files, walk });
+  return Object.freeze({ summary, files, parts, walk });
 }
 
 /** Internal one-action staging primitive. Each invocation independently

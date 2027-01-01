@@ -1028,3 +1028,120 @@ test('wrong registry identity, operator policy, provider binding/route baseline 
   await assert.rejects(runMultipartStagingStep(b.identity, b.ctx), /drift/);
   assert.equal(s.writes, 0);
 });
+
+const { MultipartProviderLedger, validateMultipartProviderBuckets } = await import(
+  '../src/multipart-provider-plan.ts'
+);
+function providerLedger(a) {
+  const db = a.db;
+  return new MultipartProviderLedger({
+    sql: {
+      exec(q, ...args) {
+        const rows = db.prepare(q).all(...args);
+        return { toArray: () => rows };
+      },
+    },
+    transactionSync(fn) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const value = fn();
+        db.exec('COMMIT');
+        return value;
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+    },
+  });
+}
+async function finishStaging(f, _s, a) {
+  for (let n = 0; n < f.index.parts.length + 2; n++)
+    await runMultipartStagingStep(a.identity, a.ctx);
+  return providerLedger(a);
+}
+test('durable provider manifest planning one real 52MiB shard per step, seals exact bounded manifest and intent cannot replay', async () => {
+  const f = fixture({ large: true }),
+    s = storage(),
+    a = stageLedgerFixture(f, s),
+    l = await finishStaging(f, s, a),
+    guard = async () => {};
+  for (let n = 0; n < f.index.parts.length; n++) {
+    const result = await l.planNext(a.identity, input(f, s), guard);
+    assert.equal(result.ordinal, n + 1);
+  }
+  const sealed = await l.seal(a.identity, input(f, s), { mode: 'none' }, guard);
+  assert.equal(Object.keys(sealed.manifest).length, 21);
+  assert.ok(sealed.entries.reduce((n, e) => n + e.size, 0) > 52 * MiB);
+  const probe = mockAssets(f, { bad: 'empty' });
+  const uploaded = await uploadFixture(f, s, probe);
+  assert.deepEqual(sealed.manifest, { ...uploaded.manifest });
+  assert.equal(probe.uploads, 0);
+  assert.throws(
+    () => validateMultipartProviderBuckets(sealed.entries, [['e'.repeat(32)]]),
+    /unknown/,
+  );
+  const big = [...new Set(sealed.entries.filter((e) => e.size >= 3 * MiB).map((e) => e.hash))];
+  assert.throws(() => validateMultipartProviderBuckets(sealed.entries, [big]), /bound/);
+  const key = sealed.entries[0].hash;
+  assert.deepEqual(validateMultipartProviderBuckets(sealed.entries, [[key]]), [[key]]);
+  assert.throws(
+    () => validateMultipartProviderBuckets(sealed.entries, [[key], [key]]),
+    /duplicate/,
+  );
+  const intent = l.beginEffect(a.identity, sealed.manifestSha256, 'SESSION', 0);
+  assert.throws(() => l.beginEffect(a.identity, sealed.manifestSha256, 'SESSION', 0), /conflict/);
+  assert.equal(l.markUncertain(a.identity, intent).status, 'RECOVERY_REQUIRED');
+  assert.throws(() => l.beginEffect(a.identity, sealed.manifestSha256, 'SESSION', 0), /conflict/);
+  assert.equal(a.db.prepare('SELECT count(*) AS n FROM multipart_provider_effects').get().n, 1);
+  assert.equal(a.db.prepare('SELECT phase FROM trusted_releases').get().phase, 'DEPLOYING');
+});
+test('provider plan requires completed exact staging, actual bytes and retained inventory; no early intent', async () => {
+  const f = fixture(),
+    s = storage(),
+    a = stageLedgerFixture(f, s),
+    l = providerLedger(a),
+    guard = async () => {};
+  await assert.rejects(l.planNext(a.identity, input(f, s), guard), /fence/);
+  await finishStaging(f, s, a);
+  const old = s.objects.get(`${prefix}/part-0001.zip`);
+  old[0] ^= 1;
+  await assert.rejects(l.planNext(a.identity, input(f, s), guard), /checksum/);
+  old[0] ^= 1;
+  await l.planNext(a.identity, input(f, s), guard);
+  await assert.rejects(l.seal(a.identity, input(f, s), { mode: 'none' }, guard), /incomplete/);
+  await l.planNext(a.identity, input(f, s), guard);
+  for (const retained of [
+    undefined,
+    { mode: 'required', files: [] },
+    {
+      mode: 'required',
+      files: [{ path: 'assets/unavailable.mp3', size: 1, sha256: 'a'.repeat(64) }],
+    },
+  ])
+    await assert.rejects(l.seal(a.identity, input(f, s), retained, guard));
+  assert.throws(() => l.beginEffect(a.identity, 'f'.repeat(64), 'SESSION', 0), /conflict/);
+  const actual = f.index.parts[0].files.find((x) => x.path === 'assets/opaque-test.mp3');
+  const plan = await l.seal(a.identity, input(f, s), { mode: 'required', files: [actual] }, guard);
+  assert.throws(
+    () => l.beginEffect({ ...a.identity, ownerId: 'foreign' }, plan.manifestSha256, 'SESSION', 0),
+    /fence/,
+  );
+  a.db.exec("UPDATE trusted_releases SET lease_expires_at=unixepoch('now')-1");
+  assert.throws(() => l.beginEffect(a.identity, plan.manifestSha256, 'SESSION', 0), /fence/);
+});
+
+test('incremental provider plan includes every synthetic 2304-file release asset and exact MIME/provider digest dedup', async () => {
+  const f = fixture({ manyFiles: true }),
+    s = storage(),
+    a = stageLedgerFixture(f, s),
+    l = await finishStaging(f, s, a),
+    guard = async () => {};
+  for (let n = 0; n < f.index.parts.length; n++) await l.planNext(a.identity, input(f, s), guard);
+  const sealed = await l.seal(a.identity, input(f, s), { mode: 'none' }, guard);
+  assert.equal(sealed.entries.length, 2303);
+  assert.equal(Object.keys(sealed.manifest).length, 2303);
+  assert.ok(new Set(sealed.entries.map((e) => e.hash)).size < sealed.entries.length);
+  const probe = mockAssets(f, { bad: 'empty' });
+  const uploaded = await uploadFixture(f, s, probe);
+  assert.deepEqual(sealed.manifest, { ...uploaded.manifest });
+});

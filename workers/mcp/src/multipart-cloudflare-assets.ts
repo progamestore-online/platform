@@ -53,7 +53,7 @@ const hash = async (bytes: Uint8Array) =>
   Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(bytes))), (b) =>
     b.toString(16).padStart(2, '0'),
   ).join('');
-async function keyFor(path: string, bytes: Uint8Array) {
+export async function multipartProviderHash(path: string, bytes: Uint8Array) {
   // Cloudflare official TS SDK example and existing verified publisher use
   // SHA-256(base64(bytes)+extension) truncated to 32 hex characters. Wrangler
   // BLAKE3 is an optional dedup interoperability convention, not required.
@@ -174,7 +174,7 @@ export async function uploadMultipartCloudflareAssets(input: {
   await staged.walk(undefined, async (file, bytes) => {
     if (!file.path.startsWith('assets/')) return;
     const contentType = multipartContentType(file.path)!;
-    const key = await keyFor(file.path, bytes);
+    const key = await multipartProviderHash(file.path, bytes);
     if ((await hash(bytes)) !== file.sha256) throw new Error('Asset checksum mismatch');
     const previous = byHash.get(key);
     if (
@@ -230,7 +230,7 @@ export async function uploadMultipartCloudflareAssets(input: {
         expected.sha256 !== file.sha256 ||
         expected.size !== bytes.length ||
         (await hash(bytes)) !== expected.sha256 ||
-        (await keyFor(file.path, bytes)) !== expected.hash
+        (await multipartProviderHash(file.path, bytes)) !== expected.hash
       )
         throw new Error('Asset upload checksum mismatch');
       form.append(
