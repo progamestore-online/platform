@@ -330,7 +330,11 @@ function scenario(bad = '') {
       assert.equal(init.headers.Authorization, undefined);
       if (path === '/index.html')
         return new Response(
-          activations ? (bad === 'wrong-asset' ? 'wrong' : proof) : '<html>old asset</html>',
+          activations || bad === 'unchanged-proof'
+            ? bad === 'wrong-asset'
+              ? 'wrong'
+              : proof
+            : '<html>old asset</html>',
         );
       if (path === '/pgs-build-id.txt')
         return new Response(bad === 'wrong-marker' ? 'wrong' : marker);
@@ -414,6 +418,9 @@ function scenario(bad = '') {
     },
     get uploads() {
       return uploads;
+    },
+    get storedObjects() {
+      return objects.size;
     },
   };
 }
@@ -507,4 +514,16 @@ test('failed target, stale fence, wrong public readback and stale final receipt 
     assert.equal(retry.status, ['stale-finish', 'lost-response'].includes(bad) ? 200 : 409, bad);
     assert.equal(s.activations, count, bad);
   }
+});
+
+test('unchanged public proof rejects before acquiring a new fence or writing any artifact', async () => {
+  const s = scenario('unchanged-proof');
+  const response = await handleTrustedPublisher(await request(), s.config, s.registry, s.fetcher);
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { status: 'UNCHANGED_PROOF' });
+  assert.equal(s.state.phase, 'CREATED');
+  assert.equal(s.state.attemptId, undefined);
+  assert.equal(s.storedObjects, 0);
+  assert.equal(s.uploads, 0);
+  assert.equal(s.activations, 0);
 });

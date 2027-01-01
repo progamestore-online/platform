@@ -416,6 +416,13 @@ export async function handleTrustedPublisher(
       return (await verifyLiveReceipt(target.receipt, provider, parsed, registration))
         ? json(200, { status: 'COMPLETED', receipt: target.receipt })
         : json(409, { status: 'RECOVERY_REQUIRED' });
+    // Do not put a new attempt into recovery when the proposed public proof is
+    // already present. A prior in-flight or uncertain attempt must still use
+    // the fenced recovery path, not infer a receipt from matching bytes.
+    if (target.phase === 'CREATED' || target.phase === 'DEPLOYED') {
+      if ((await provider.publicAssetHash(registration.proofPath)) === proofHash)
+        return json(409, { status: 'UNCHANGED_PROOF' });
+    }
     const acquisition = await registry.beginRelease(
       parsed.gameId,
       target.ownerId,
@@ -459,12 +466,14 @@ export async function handleTrustedPublisher(
     if (acquisition.status !== 'ACQUIRED') return json(409, { status: acquisition.status });
     const attempt = acquisition.attemptId;
     try {
+      // Recheck inside the fence: an external change between preflight and
+      // acquisition is still ambiguous and must never trigger activation.
+      const previousSha256 = await provider.publicAssetHash(registration.proofPath);
+      if (previousSha256 === proofHash) throw new Error('Release proof asset did not change');
       const store = new VerifiedArtifactStore(
         new R2ArtifactStoreBackend(config.TRUSTED_PUBLISHER_ARTIFACTS),
       );
       await store.save(attempt, artifact.bytes, assets);
-      const previousSha256 = await provider.publicAssetHash(registration.proofPath);
-      if (previousSha256 === proofHash) throw new Error('Release proof asset did not change');
       const checkFence = async () => {
         await currentMain(repo, token, parsed.sourceSha, fetcher);
         await registry.assertReleaseAttempt(parsed.gameId, parsed.sourceSha, attempt);
