@@ -424,6 +424,7 @@ export function scopedInventory(p: Policy, op: Operator, input: unknown) {
     routesComplete: true,
     workers: data.workers,
     routes: data.routes,
+    customDomains: data.customDomains,
   };
   // Worker/route vacancy is checked by the existing broker against complete
   // current inventory, both before the write and after exact Worker readback.

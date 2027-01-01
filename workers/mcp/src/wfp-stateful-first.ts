@@ -118,6 +118,79 @@ export function wfpFirstReadOnlyPlan(p: Policy, raw: unknown) {
     ],
   };
 }
+/** The zone-wide wildcard intercepts ordinary Custom Domains too, unless
+ * a more-specific no-Worker route excludes that hostname. This plan is
+ * read-only: missing exclusions stay blockers, not authorization to create.
+ * Preserve existing exact-host routes unchanged; never infer Custom Domain
+ * preservation from a non-null Worker route or a path/scheme-only exclusion.
+ */
+export function wfpDispatcherPreservationPlan(
+  baseline: ReturnType<typeof scopedInventory>,
+  dispatcherRouteId: string,
+) {
+  const suffix = '.progamestore.online';
+  const exactHost = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
+  const preservedRoutes: { id: string; pattern: string; script: string | null }[] = [];
+  const existingExclusions: { hostname: string; routeId: string }[] = [];
+  const proposedExclusions: { hostname: string; pattern: string; script: null }[] = [];
+  const blockers: string[] = [];
+  const relevant = (host: string) => host.endsWith(suffix);
+  const otherRoutes = baseline.routes.filter((r) => r.id !== dispatcherRouteId);
+  for (const r of otherRoutes) {
+    const parsed = /^(?:https?:\/\/)?(\*?\.?[a-z0-9.-]+)(?:\/[^?#]*)?$/i.exec(r.pattern);
+    if (!parsed) {
+      blockers.push('Unresolved route: ' + r.id);
+      continue;
+    }
+    const host = parsed[1].toLowerCase();
+    if (host.includes('*')) {
+      const tail = host.replace(/^\*\.?/, '');
+      if (
+        tail === 'progamestore.online' ||
+        tail.endsWith(suffix) ||
+        'progamestore.online'.endsWith('.' + tail)
+      ) {
+        blockers.push('Overlapping wildcard route: ' + r.id);
+      }
+      continue;
+    }
+    if (!exactHost.test(host)) {
+      blockers.push('Unresolved route: ' + r.id);
+      continue;
+    }
+    if (relevant(host)) preservedRoutes.push(r);
+  }
+  const seen = new Set<string>();
+  for (const d of baseline.customDomains) {
+    const h = d.hostname;
+    if (!exactHost.test(h) || h !== h.toLowerCase() || h.includes('..')) {
+      blockers.push('Unresolved custom domain: ' + d.id);
+      continue;
+    }
+    if (!relevant(h)) continue;
+    if (seen.has(h)) {
+      blockers.push('Duplicate custom domain: ' + d.id);
+      continue;
+    }
+    seen.add(h);
+    // A scheme-free, whole-host route is needed to protect HTTP and HTTPS.
+    // Existing exact route to another Worker is not proof that requests still
+    // reach the Custom Domain origin; require independent operator review.
+    const pattern = `${h}/*`;
+    const routes = otherRoutes.filter((r) => r.pattern.toLowerCase() === pattern);
+    if (routes.length === 1 && routes[0].script === null) {
+      existingExclusions.push({ hostname: h, routeId: routes[0].id });
+      continue;
+    }
+    if (routes.length) {
+      blockers.push('Existing exact route needs review: ' + d.id);
+      continue;
+    }
+    proposedExclusions.push({ hostname: h, pattern, script: null });
+    blockers.push('Missing whole-host exclusion: ' + d.id);
+  }
+  return { preservedRoutes, existingExclusions, proposedExclusions, blockers };
+}
 export function assertWfpVacancy(c: Canonical, o: Operator, raw: unknown) {
   const v = occupancySchema.parse(raw),
     plan = wfpFirstReadOnlyPlan(c.policy, o);
@@ -148,6 +221,9 @@ export function assertWfpVacancy(c: Canonical, o: Operator, raw: unknown) {
       r.script === o.dispatcherWorker,
   );
   if (matches.length !== 1) throw new Error('WfP dispatcher route not verified');
+  const preservation = wfpDispatcherPreservationPlan(baseline, o.dispatcherRouteId);
+  if (preservation.blockers.length)
+    throw new Error('WfP existing route or Custom Domain preservation unresolved');
   // Only the exact approved dispatcher wildcard is excluded. Every other
   // conflicting route, including existing direct Worker routes, still blocks.
   assertVacantTarget(c.policy, {

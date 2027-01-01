@@ -524,9 +524,8 @@ test('no first-provider authority, wrong account/zone, or shared credentials fai
 const { statefulFirstAdmission, gitBlobIdentity, scopedInventory } = await import(
   '../src/stateful-first-admission.ts'
 );
-const { wfpFirstReadOnlyPlan, assertWfpVacancy, prepareWfpFirst } = await import(
-  '../src/wfp-stateful-first.ts'
-);
+const { wfpFirstReadOnlyPlan, assertWfpVacancy, prepareWfpFirst, wfpDispatcherPreservationPlan } =
+  await import('../src/wfp-stateful-first.ts');
 const { renderTrustedBuildWorkflow } = await import('../src/trusted-build-scaffold.ts');
 const { renderStatefulFirstCaller } = await import('../src/stateful-first-admission.ts');
 function canonicalContext(f) {
@@ -760,4 +759,41 @@ test('WfP signed first intent is idempotent, never uploads, and blocks ordinary 
     () => prepareWfpFirst(...args.slice(0, -1), { ...provider, mode: 'live' }),
     /refused/,
   );
+});
+
+test('WfP wildcard refuses pre-existing custom domains without verified whole-host no-Worker exclusions', async () => {
+  const { ctx, wfp } = await canonicalFixture(),
+    c = await statefulFirstAdmission(ctx, input.gameId, input.creationId);
+  const v = occupancy(wfp),
+    h = 'existing.progamestore.online',
+    domain = { id: '1'.repeat(32), hostname: h };
+  v.baseline.customDomains = [domain];
+  const p = wfpDispatcherPreservationPlan(
+    scopedInventory(c.policy, c.operator, v.baseline),
+    wfp.dispatcherRouteId,
+  );
+  assert.deepEqual(p.proposedExclusions, [{ hostname: h, pattern: `${h}/*`, script: null }]);
+  assert.throws(() => assertWfpVacancy(c, wfp, v), /preservation unresolved/);
+  v.baseline.routes.push({ id: '2'.repeat(32), pattern: `${h}/*`, script: 'legacy-worker' });
+  assert.throws(() => assertWfpVacancy(c, wfp, v), /preservation unresolved/);
+  v.baseline.routes[1].script = null;
+  v.baseline.routes.push({
+    id: '3'.repeat(32),
+    pattern: 'direct.progamestore.online/*',
+    script: 'direct-worker',
+  });
+  assert.equal(
+    wfpDispatcherPreservationPlan(
+      scopedInventory(c.policy, c.operator, v.baseline),
+      wfp.dispatcherRouteId,
+    ).existingExclusions.length,
+    1,
+  );
+  assert.doesNotThrow(() => assertWfpVacancy(c, wfp, v));
+  v.baseline.routes.push({
+    id: '4'.repeat(32),
+    pattern: '*.progamestore.online/special/*',
+    script: 'legacy-wildcard',
+  });
+  assert.throws(() => assertWfpVacancy(c, wfp, v), /preservation unresolved/);
 });
