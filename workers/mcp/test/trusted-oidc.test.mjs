@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { verifyTrustedOidc } from '../src/trusted-oidc.ts';
+import { verifyReleaseInvocation, verifyTrustedOidc } from '../src/trusted-oidc.ts';
 
 const issuer = 'https://token.actions.githubusercontent.com';
 const workflowSha = 'a'.repeat(40);
@@ -132,4 +132,66 @@ test('rejects missing required claim (nbf)', async () => {
     .setProtectedHeader({ alg: 'RS256', kid: 'test-key' })
     .sign(keys.privateKey);
   assert.equal(await verifyTrustedOidc(missingNbf, policy), false);
+});
+
+test('release invocation requires reviewed immutable owner/repo IDs and exact subject mode', async () => {
+  const releasePolicy = {
+    audience: policy.audience,
+    repository: policy.repository,
+    repositoryId: policy.repositoryId,
+    repositoryOwnerId: '456',
+    subjectMode: 'immutable',
+    releaseWorkflowPath: '.github/workflows/release.yml',
+    jobWorkflowRef: policy.jobWorkflowRef,
+    jobWorkflowSha: workflowSha,
+  };
+  const immutable = 'repo:progamestore-online@456/game@123:ref:refs/heads/main';
+  const legacy = 'repo:progamestore-online/game:ref:refs/heads/main';
+  const common = {
+    sub: immutable,
+    repository_owner: 'progamestore-online',
+    repository_owner_id: '456',
+    event_name: 'workflow_run',
+    workflow_ref: 'progamestore-online/game/.github/workflows/release.yml@refs/heads/main',
+    workflow_sha: buildSha,
+    run_id: '8',
+  };
+  assert.deepEqual(await verifyReleaseInvocation(await token(common), releasePolicy), {
+    runId: 8,
+    sha: buildSha,
+  });
+  for (const changes of [
+    { sub: legacy },
+    { sub: immutable.replace('@456/', '@457/') },
+    { sub: immutable.replace('game@123', 'game@124') },
+    { sub: immutable.replace('/main', '/other') },
+    { repository_owner_id: '457' },
+    { repository_owner: 'other-org' },
+    { repository_id: '124' },
+    { ref: 'refs/heads/other' },
+  ])
+    assert.equal(
+      await verifyReleaseInvocation(await token({ ...common, ...changes }), releasePolicy),
+      null,
+    );
+  assert.equal(
+    await verifyReleaseInvocation(await token(common), {
+      ...releasePolicy,
+      subjectMode: undefined,
+    }),
+    null,
+  );
+  const legacyPolicy = { ...releasePolicy, subjectMode: 'legacy' };
+  assert.deepEqual(
+    await verifyReleaseInvocation(await token({ ...common, sub: legacy }), legacyPolicy),
+    { runId: 8, sha: buildSha },
+  );
+  assert.equal(await verifyReleaseInvocation(await token(common), legacyPolicy), null);
+  assert.equal(
+    await verifyReleaseInvocation(
+      await token({ ...common, sub: legacy, repository_owner_id: '457' }),
+      legacyPolicy,
+    ),
+    null,
+  );
 });

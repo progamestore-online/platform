@@ -64,6 +64,9 @@ export interface ReleaseInvocationPolicy {
   audience: string;
   repository: string;
   repositoryId: string;
+  repositoryOwnerId: string;
+  /** Reviewed GitHub default subject mode; never infer from the untrusted JWT. */
+  subjectMode: 'immutable' | 'legacy';
   releaseWorkflowPath: string;
   jobWorkflowRef: string;
   jobWorkflowSha: string;
@@ -79,6 +82,8 @@ export async function verifyReleaseInvocation(
       !policy.audience ||
       !/^progamestore-online\/[a-z][a-z0-9-]{0,46}[a-z0-9]$/.test(policy.repository) ||
       !/^[1-9][0-9]*$/.test(policy.repositoryId) ||
+      !/^[1-9][0-9]*$/.test(policy.repositoryOwnerId) ||
+      !['immutable', 'legacy'].includes(policy.subjectMode) ||
       !/^\.github\/workflows\/[a-zA-Z0-9_-]+\.ya?ml$/.test(policy.releaseWorkflowPath) ||
       !/^[a-f0-9]{40}$/.test(policy.jobWorkflowSha) ||
       !/^progamestore-online\/[a-zA-Z0-9_.-]+\/\.github\/workflows\/[a-zA-Z0-9_.-]+\.ya?ml@[a-f0-9]{40}$/.test(
@@ -94,11 +99,18 @@ export async function verifyReleaseInvocation(
       requiredClaims: ['iss', 'aud', 'exp', 'nbf', 'iat', 'sub'],
     });
     const workflowRef = `${policy.repository}/${policy.releaseWorkflowPath}@refs/heads/main`;
+    const [owner, repo] = policy.repository.split('/');
+    const subject =
+      policy.subjectMode === 'immutable'
+        ? `repo:${owner}@${policy.repositoryOwnerId}/${repo}@${policy.repositoryId}:ref:refs/heads/main`
+        : `repo:${policy.repository}:ref:refs/heads/main`;
     if (
       payload.aud !== policy.audience ||
-      payload.sub !== `repo:${policy.repository}:ref:refs/heads/main` ||
+      payload.sub !== subject ||
       payload.repository !== policy.repository ||
       payload.repository_id !== policy.repositoryId ||
+      payload.repository_owner !== owner ||
+      payload.repository_owner_id !== policy.repositoryOwnerId ||
       payload.ref !== 'refs/heads/main' ||
       payload.event_name !== 'workflow_run' ||
       payload.job_workflow_ref !== policy.jobWorkflowRef ||

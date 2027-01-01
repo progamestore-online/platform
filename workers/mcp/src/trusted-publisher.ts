@@ -76,6 +76,8 @@ const targetSchema = z.strictObject({
 const registrationSchema = z.strictObject({
   gameId,
   repoId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  repoOwnerId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  oidcSubjectMode: z.enum(['immutable', 'legacy']),
   audience: z.string().min(1).max(240),
   jobWorkflowRef: z.string().min(1).max(300),
   jobWorkflowSha: sha,
@@ -328,6 +330,8 @@ export async function handleTrustedPublisher(
     audience: registration.audience,
     repository: repo,
     repositoryId: String(registration.repoId),
+    repositoryOwnerId: String(registration.repoOwnerId),
+    subjectMode: registration.oidcSubjectMode,
     jobWorkflowRef: registration.jobWorkflowRef,
     jobWorkflowSha: registration.jobWorkflowSha,
     releaseWorkflowPath: registration.releaseWorkflowPath,

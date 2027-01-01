@@ -31,6 +31,8 @@ const routeId = '3'.repeat(32);
 const registration = {
   gameId: 'test-game',
   repoId: 123,
+  repoOwnerId: 456,
+  oidcSubjectMode: 'immutable',
   audience: 'https://mcp.progamestore.online/release',
   jobWorkflowRef: `progamestore-online/platform/.github/workflows/publisher.yml@${pin}`,
   jobWorkflowSha: pin,
@@ -109,12 +111,14 @@ async function token(overrides = {}) {
   return await new SignJWT({
     iss: 'https://token.actions.githubusercontent.com',
     aud: registration.audience,
-    sub: 'repo:progamestore-online/test-game:ref:refs/heads/main',
+    sub: 'repo:progamestore-online@456/test-game@123:ref:refs/heads/main',
     iat: now,
     nbf: now - 1,
     exp: now + 300,
     repository: 'progamestore-online/test-game',
     repository_id: '123',
+    repository_owner: 'progamestore-online',
+    repository_owner_id: '456',
     ref: 'refs/heads/main',
     event_name: 'workflow_run',
     workflow_ref: 'progamestore-online/test-game/.github/workflows/release.yml@refs/heads/main',
@@ -488,6 +492,13 @@ test('wrong origin workflow, failed build, skipped tests, wrong digest or redire
   for (const claims of [
     { event_name: 'push' },
     { repository_id: '124' },
+    { repository_owner_id: '457' },
+    { repository_owner: 'other-org' },
+    { sub: 'repo:progamestore-online@457/test-game@123:ref:refs/heads/main' },
+    { sub: 'repo:progamestore-online@456/test-game@124:ref:refs/heads/main' },
+    { sub: 'repo:progamestore-online@456/test-game@123:ref:refs/heads/other' },
+    { sub: 'repo:progamestore-online/test-game:ref:refs/heads/main' },
+    { ref: 'refs/heads/other' },
     { job_workflow_sha: sourceSha },
   ]) {
     assert.equal(

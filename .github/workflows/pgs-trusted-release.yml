@@ -63,15 +63,77 @@ jobs:
             -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=pgs-trusted-release" | jq -er '.value')
           printf '::add-mask::%s\n' "$token"
-          code=$(curl --silent --show-error --max-time 300 \
-            --output "$RUNNER_TEMP/pgs-release-response.json" --write-out '%{http_code}' \
+          request="$RUNNER_TEMP/pgs-release-request.json"
+          status_response="$RUNNER_TEMP/pgs-release-status-response.json"
+          release_response="$RUNNER_TEMP/pgs-release-response.json"
+          trap 'unset token; rm -f "$status_response" "$release_response"' EXIT
+
+          # Only fixed publisher error/status values may be emitted. Never log
+          # the response body, unknown server-provided text or the bearer.
+          diagnostic() {
+            local label="$1" code="$2" response="$3" detail
+            if ! [[ "$code" =~ ^[0-9]{3}$ ]]; then code=000; fi
+            detail=$(jq -r '
+              def errors: ["Trusted publisher is disabled", "Trusted publisher is not configured", "POST required", "Release authentication required", "Invalid release request", "Release target not registered", "Release workflow identity rejected", "Release registration does not match game", "Trusted GitHub App unavailable", "Release invocation rejected", "Reviewed build/test steps rejected", "Completed build artifact rejected", "Artifact release marker or proof asset missing", "Trusted release verification failed"];
+              def statuses: ["CREATED", "DEPLOYING", "DEPLOYED", "RECOVERY_REQUIRED", "COMPLETED", "UNCHANGED_PROOF", "IN_FLIGHT", "CONFLICT", "ACQUIRED"];
+              if type != "object" then "UNRECOGNIZED_RESPONSE"
+              elif .error as $e | errors | index($e) != null then .error
+              elif .status as $s | statuses | index($s) != null then .status
+              else "UNRECOGNIZED_RESPONSE" end
+            ' "$response" 2>/dev/null) || detail=UNRECOGNIZED_RESPONSE
+            # A second exact allowlist prevents multiline/malformed JSON from
+            # becoming an Actions command or leaking untrusted response text.
+            case "$detail" in
+              "Trusted publisher is disabled"|"Trusted publisher is not configured"|"POST required"|"Release authentication required"|"Invalid release request"|"Release target not registered"|"Release workflow identity rejected"|"Release registration does not match game"|"Trusted GitHub App unavailable"|"Release invocation rejected"|"Reviewed build/test steps rejected"|"Completed build artifact rejected"|"Artifact release marker or proof asset missing"|"Trusted release verification failed"|CREATED|DEPLOYING|DEPLOYED|RECOVERY_REQUIRED|COMPLETED|UNCHANGED_PROOF|IN_FLIGHT|CONFLICT|ACQUIRED) ;;
+              *) detail=UNRECOGNIZED_RESPONSE ;;
+            esac
+            printf '%s HTTP %s: %s\n' "$label" "$code" "$detail"
+          }
+          matching_receipt() {
+            jq -e --slurpfile req "$request" '
+              .status == "COMPLETED" and .receipt.sha == $req[0].sourceSha and .receipt.source == "automatic" and .receipt.evidence.artifactId == $req[0].artifactId and .receipt.evidence.runId == $req[0].buildRunId and .receipt.evidence.artifactDigest == $req[0].artifactDigest and (.receipt.deploymentId | type == "string" and test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")) and (.receipt.evidence.versionId | type == "string" and test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")) and .receipt.deploymentId != .receipt.evidence.versionId
+            ' "$1" >/dev/null 2>&1
+          }
+          print_receipt() {
+            jq -r '"Verified live source: \(.receipt.sha)\nCloudflare deployment: \(.receipt.deploymentId)\nCloudflare version: \(.receipt.evidence.versionId)"' "$1"
+          }
+
+          # Authenticating to status is read-only. If the invocation, registry,
+          # or prior attempt is uncertain, stop without calling the write route.
+          if ! code=$(curl --silent --show-error --max-time 60 \
+            --output "$status_response" --write-out '%{http_code}' \
             --header "Authorization: Bearer $token" --header 'Content-Type: application/json' \
-            --data-binary "@$RUNNER_TEMP/pgs-release-request.json" \
-            https://mcp.progamestore.online/release)
-          unset token
-          # Network errors/uncertain responses fail the run, never blindly retry writes.
+            --data-binary "@$request" \
+            https://mcp.progamestore.online/release/status); then
+            printf 'Publisher status transport failed; release not attempted.\n'
+            exit 1
+          fi
+          diagnostic 'Publisher status' "$code" "$status_response"
           test "$code" = 200
-          jq -e --slurpfile req "$RUNNER_TEMP/pgs-release-request.json" \
-            '.status == "COMPLETED" and .receipt.sha == $req[0].sourceSha and .receipt.source == "automatic" and .receipt.evidence.artifactId == $req[0].artifactId and .receipt.evidence.runId == $req[0].buildRunId and .receipt.evidence.artifactDigest == $req[0].artifactDigest and (.receipt.deploymentId | type == "string" and length > 0) and (.receipt.evidence.versionId | type == "string" and length > 0)' \
-            "$RUNNER_TEMP/pgs-release-response.json" >/dev/null
-          jq -r '"Verified live source: \(.receipt.sha)\nCloudflare deployment: \(.receipt.deploymentId)\nCloudflare version: \(.receipt.evidence.versionId)"' "$RUNNER_TEMP/pgs-release-response.json"
+          if matching_receipt "$status_response"; then
+            print_receipt "$status_response"
+            exit 0
+          fi
+          # An already completed but mismatched receipt is never safe to retry.
+          # Pilot-only: a prior different deployment requires a separately
+          # verified previous-receipt transition, not an unverified status.
+          jq -e '.status == "CREATED" and .sha == null' "$status_response" >/dev/null 2>&1 || {
+            printf 'Publisher status not safe for a new release; stopped.\n'
+            exit 1
+          }
+
+          if ! code=$(curl --silent --show-error --max-time 300 \
+            --output "$release_response" --write-out '%{http_code}' \
+            --header "Authorization: Bearer $token" --header 'Content-Type: application/json' \
+            --data-binary "@$request" \
+            https://mcp.progamestore.online/release); then
+            printf 'Publisher release transport failed; do not blindly retry.\n'
+            exit 1
+          fi
+          diagnostic 'Publisher release' "$code" "$release_response"
+          test "$code" = 200
+          matching_receipt "$release_response" || {
+            printf 'Publisher returned no matching verified receipt; stopped.\n'
+            exit 1
+          }
+          print_receipt "$release_response"
