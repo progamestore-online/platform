@@ -541,3 +541,262 @@ test('Kpop-size synthetic file count validates more than 2,297 assets across bou
   assert.equal(f.peakDownloads, 1);
   assert.deepEqual(await verifyStagedMultipart(input(f, s)), result);
 });
+
+const { uploadMultipartCloudflareAssets } = await import('../src/multipart-cloudflare-assets.ts');
+const account = 'c'.repeat(32);
+const workerName = 'prolarge-game';
+const providerToken = 'synthetic-provider-token';
+function assetAuthority(overrides = {}) {
+  return {
+    accountId: account,
+    workerName,
+    attemptId,
+    sourceSha: source,
+    expiresAt: Date.now() + 60000,
+    retained: { mode: 'none' },
+    async assertCurrent(value) {
+      assert.deepEqual(value, { accountId: account, workerName, attemptId, sourceSha: source });
+      return true;
+    },
+    ...overrides,
+  };
+}
+function mockAssets(f, { bad = '', onSession = () => {} } = {}) {
+  let requests = 0,
+    uploads = 0,
+    expected = new Map(),
+    manifest,
+    buckets = [],
+    total = 0,
+    maxWire = 0,
+    peak = 0,
+    active = 0;
+  // Reconstruct independent expected provider hashes from the fixture's real
+  // ZIP payloads. Only synthetic arbitrary bytes, never actual music.
+  async function prepare() {
+    for (let i = 0; i < f.index.parts.length; i++) {
+      const files = await extractMultipartShard(bufferOf(f.partZip(i)));
+      for (const [path, bytes] of files) {
+        if (!path.startsWith('assets/')) continue;
+        const provider = hash(
+          Buffer.from(Buffer.from(bytes).toString('base64') + path.split('.').at(-1)),
+        ).slice(0, 32);
+        expected.set(`/${path.slice(7)}`, {
+          hash: provider,
+          size: bytes.length,
+          sha256: hash(bytes),
+          type: multipartContentType(path),
+        });
+      }
+    }
+  }
+  const fetcher = async (url, init) => {
+    requests++;
+    active++;
+    peak = Math.max(peak, active);
+    try {
+      assert.equal(init.method, 'POST');
+      assert.equal(init.redirect, 'error');
+      const base = `https://api.cloudflare.com/client/v4/accounts/${account}/workers`;
+      if (url === `${base}/scripts/${workerName}/assets-upload-session`) {
+        assert.equal(init.headers.Authorization, `Bearer ${providerToken}`);
+        await prepare();
+        manifest = JSON.parse(init.body).manifest;
+        assert.equal(Object.keys(manifest).length, expected.size);
+        for (const [path, val] of expected)
+          assert.deepEqual(manifest[path], { hash: val.hash, size: val.size });
+        const unique = [...new Map([...expected.values()].map((v) => [v.hash, v])).values()];
+        let bucket = [],
+          wire = 0;
+        for (const val of unique) {
+          const size = Math.ceil(val.size / 3) * 4;
+          if (bucket.length && (wire + size > 10 * MiB || bucket.length === 400)) {
+            buckets.push(bucket);
+            bucket = [];
+            wire = 0;
+          }
+          bucket.push(val.hash);
+          wire += size;
+        }
+        if (bucket.length) buckets.push(bucket);
+        if (bad === 'unknown') buckets.at(-1).push('e'.repeat(32));
+        if (bad === 'duplicate') buckets.at(-1).push(buckets[0][0]);
+        if (bad === 'too-large') buckets = [unique.map((v) => v.hash)];
+        if (bad === 'empty') buckets = [];
+        await onSession();
+        return Response.json({ success: true, result: { jwt: 'session-token', buckets } });
+      }
+      assert.equal(url, `${base}/assets/upload?base64=true`);
+      assert.equal(init.headers.Authorization, 'Bearer session-token');
+      const entries = [...init.body.entries()];
+      assert.equal(entries.length, buckets[uploads].length);
+      const actualKeys = new Set(entries.map(([name]) => name));
+      assert.deepEqual(actualKeys, new Set(buckets[uploads]));
+      let wire = 0;
+      for (const [name, part] of entries) {
+        const target = [...expected.values()].find((v) => v.hash === name);
+        assert.equal(part.name, name);
+        assert.equal(part.type, target.type);
+        const encoded = await part.text();
+        const bytes = Buffer.from(encoded, 'base64');
+        assert.equal(hash(bytes), target.sha256);
+        assert.equal(bytes.length, target.size);
+        wire += encoded.length;
+        total += bytes.length;
+      }
+      maxWire = Math.max(maxWire, wire);
+      uploads++;
+      const last = uploads === buckets.length;
+      return Response.json(
+        { success: true, result: last || bad === 'early-token' ? { jwt: 'complete-token' } : {} },
+        { status: last ? 201 : 202 },
+      );
+    } finally {
+      active--;
+    }
+  };
+  return {
+    fetcher,
+    get requests() {
+      return requests;
+    },
+    get uploads() {
+      return uploads;
+    },
+    get manifest() {
+      return manifest;
+    },
+    get total() {
+      return total;
+    },
+    get maxWire() {
+      return maxWire;
+    },
+    get peak() {
+      return peak;
+    },
+  };
+}
+async function uploadFixture(f, s, provider, authority = assetAuthority()) {
+  return uploadMultipartCloudflareAssets({
+    staged: input(f, s),
+    authority,
+    token: providerToken,
+    fetcher: provider.fetcher,
+  });
+}
+test('bounded provider asset sessions upload 52MiB synthetic assets without aggregate archive or bytes, canonical manifest and verified buckets', async () => {
+  const f = fixture({ large: true }),
+    s = storage();
+  await stageMultipartArtifact(input(f, s));
+  const provider = mockAssets(f);
+  const result = await uploadFixture(f, s, provider);
+  assert.equal(result.jwt, 'complete-token');
+  assert.equal(Object.keys(result.manifest).length, 21);
+  assert.ok(provider.total > 52 * MiB);
+  assert.ok(provider.uploads > 1);
+  assert.ok(provider.maxWire < 12 * MiB);
+  assert.equal(provider.peak, 1);
+});
+test('2304-file synthetic release computes complete manifest, deduplicates validated provider hashes and requests only known complete buckets', async () => {
+  const f = fixture({ manyFiles: true }),
+    s = storage();
+  await stageMultipartArtifact(input(f, s));
+  const provider = mockAssets(f);
+  const result = await uploadFixture(f, s, provider);
+  assert.equal(result.jwt, 'complete-token');
+  assert.equal(Object.keys(result.manifest).length, 2303);
+  assert.ok(provider.uploads >= 3);
+  assert.equal(provider.peak, 1);
+});
+test('unknown, duplicate, too-large provider hash buckets never send any assets; early completion rejected', async () => {
+  const f = fixture({ large: true }),
+    s = storage();
+  await stageMultipartArtifact(input(f, s));
+  for (const bad of ['unknown', 'duplicate', 'too-large', 'early-token']) {
+    const provider = mockAssets(f, { bad });
+    await assert.rejects(uploadFixture(f, s, provider));
+    assert.equal(provider.uploads, bad === 'early-token' ? 1 : 0, bad);
+  }
+});
+test('required retained inventory is fail closed and exact; no fallback media fetch', async () => {
+  const f = fixture(),
+    s = storage();
+  await stageMultipartArtifact(input(f, s));
+  const actual = f.index.parts[0].files.find((x) => x.path === 'assets/opaque-test.mp3');
+  for (const retained of [
+    undefined,
+    { mode: 'required' },
+    { mode: 'required', files: [] },
+    { mode: 'required', files: [{ ...actual, path: 'assets/missing.mp3' }] },
+    { mode: 'required', files: [{ ...actual, sha256: 'e'.repeat(64) }] },
+    { mode: 'required', files: [actual, actual] },
+  ]) {
+    const provider = mockAssets(f);
+    await assert.rejects(uploadFixture(f, s, provider, assetAuthority({ retained })));
+    assert.equal(provider.requests, 0);
+  }
+  const provider = mockAssets(f, { bad: 'empty' });
+  assert.equal(
+    (
+      await uploadFixture(
+        f,
+        s,
+        provider,
+        assetAuthority({ retained: { mode: 'required', files: [actual] } }),
+      )
+    ).jwt,
+    'session-token',
+  );
+  assert.equal(provider.uploads, 0);
+});
+test('expired foreign drifted attempt or staged tamper before/during session blocks further writes', async () => {
+  const f = fixture(),
+    s = storage();
+  await stageMultipartArtifact(input(f, s));
+  for (const overrides of [
+    { expiresAt: Date.now() - 1 },
+    { attemptId: '32345678-1234-4234-8234-123456789012' },
+    {
+      sourceSha: 'd'.repeat(40),
+      async assertCurrent() {
+        return true;
+      },
+    },
+    {
+      async assertCurrent() {
+        return false;
+      },
+    },
+  ]) {
+    const provider = mockAssets(f);
+    await assert.rejects(uploadFixture(f, s, provider, assetAuthority(overrides)));
+    assert.equal(provider.requests, 0);
+  }
+  let current = true;
+  const drift = mockAssets(f, {
+    onSession() {
+      current = false;
+    },
+  });
+  await assert.rejects(
+    uploadFixture(
+      f,
+      s,
+      drift,
+      assetAuthority({
+        async assertCurrent() {
+          return current;
+        },
+      }),
+    ),
+  );
+  assert.equal(drift.requests, 1);
+  const broken = mockAssets(f, {
+    onSession() {
+      s.objects.get(`${prefix}/part-0001.zip`)[0] ^= 1;
+    },
+  });
+  await assert.rejects(uploadFixture(f, s, broken));
+  assert.equal(broken.requests, 1);
+});

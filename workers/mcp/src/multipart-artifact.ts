@@ -447,6 +447,7 @@ async function verifyPart(zip: Uint8Array, part: Part, index: Index) {
     }
     if (file.path === proofPath) verifyProof(bytes, index);
   }
+  return files;
 }
 async function parseIndexArchive(zip: Uint8Array, policy: Policy, request: Request) {
   if (
@@ -634,12 +635,13 @@ export async function stageMultipartArtifact(input: {
  * completion marker. Re-validate every archived shard independently; this
  * deliberately returns only the bounded summary, never a concatenated bundle.
  */
-export async function verifyStagedMultipart(input: {
+type StagedInput = {
   attemptId: string;
   policy: unknown;
   request: unknown;
   backend: BinaryMultipartBackend;
-}): Promise<StageSummary> {
+};
+async function openStagedIndex(input: StagedInput) {
   const policy = policySchema.parse(input.policy),
     request = requestSchema.parse(input.request),
     prefix = keyPrefix(input.attemptId),
@@ -659,6 +661,11 @@ export async function verifyStagedMultipart(input: {
   const summary = summarize(input.attemptId, index, request, bodySha256, zip.byteLength, bodyBytes);
   if ((await hashBytes(complete)) !== (await hashBytes(jsonBytes(summary))))
     throw new Error('Multipart completion receipt mismatch');
+  return { index, summary, prefix, backend };
+}
+
+export async function verifyStagedMultipart(input: StagedInput): Promise<StageSummary> {
+  const { index, summary, prefix, backend } = await openStagedIndex(input);
   for (const part of index.parts)
     await verifyPart(
       await readExact(
@@ -671,4 +678,49 @@ export async function verifyStagedMultipart(input: {
       index,
     );
   return summary;
+}
+
+export type StagedFile = Readonly<z.infer<typeof descriptor>>;
+/** Internal staged access. Inventory is authenticated by the exact index ZIP and
+ * durable completion marker. Each walk re-opens that anchor and verifies every
+ * relevant archive and file before invoking the consumer. No raw storage keys
+ * or caller-provided file bytes cross this boundary. */
+export async function openStagedMultipart(input: StagedInput) {
+  const initial = await openStagedIndex(input);
+  const files: readonly StagedFile[] = Object.freeze(
+    initial.index.parts.flatMap((p) => p.files.map((f) => Object.freeze({ ...f }))),
+  );
+  const summary = Object.freeze({ ...initial.summary });
+  const knownPaths = new Set(files.map((f) => f.path));
+  const walk = async (
+    paths: ReadonlySet<string> | undefined,
+    visit: (file: StagedFile, bytes: Uint8Array) => Promise<void>,
+  ) => {
+    const selected = paths ? new Set(paths) : undefined;
+    const { index, summary: current, prefix, backend } = await openStagedIndex(input);
+    if (JSON.stringify(current) !== JSON.stringify(summary))
+      throw new Error('Multipart anchor drift');
+    if (
+      selected &&
+      (selected.size > multipartLimits.files || [...selected].some((p) => !knownPaths.has(p)))
+    )
+      throw new Error('Multipart selection rejected');
+    for (const part of index.parts) {
+      if (selected && !part.files.some((f) => selected.has(f.path))) continue;
+      const decoded = await verifyPart(
+        await readExact(
+          backend,
+          partKey(prefix, part),
+          part.archiveBytes,
+          part.artifactDigest.slice(7),
+        ),
+        part,
+        index,
+      );
+      for (const file of part.files)
+        if (!selected || selected.has(file.path))
+          await visit(Object.freeze({ ...file }), decoded.get(file.path)!);
+    }
+  };
+  return Object.freeze({ summary, files, walk });
 }
