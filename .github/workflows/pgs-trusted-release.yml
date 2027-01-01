@@ -1,0 +1,77 @@
+name: PGS trusted release
+
+on:
+  workflow_call:
+
+permissions:
+  actions: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Request trusted publication
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Never checkout or execute game repository code in the OIDC-bearing job.
+      - name: Resolve authenticated predecessor artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, pathlib, re, urllib.request
+          class RejectRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+                  raise RuntimeError('Unexpected redirect')
+          event = json.loads(pathlib.Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+          repo = os.environ['GITHUB_REPOSITORY']
+          assert re.fullmatch(r'progamestore-online/[a-z][a-z0-9-]{0,46}[a-z0-9]', repo)
+          game = repo.split('/')[1]
+          run = event['workflow_run']
+          assert os.environ['GITHUB_EVENT_NAME'] == 'workflow_run'
+          assert run['status'] == 'completed' and run['conclusion'] == 'success'
+          assert run['event'] == 'push' and run['head_branch'] == 'main'
+          assert run['head_repository']['id'] == event['repository']['id']
+          source = run['head_sha']
+          assert re.fullmatch(r'[a-f0-9]{40}', source)
+          run_id = run['id']
+          assert type(run_id) is int and run_id > 0
+          assert run_id != int(os.environ['GITHUB_RUN_ID'])
+          api = f'https://api.github.com/repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100'
+          req = urllib.request.Request(api, headers={'Authorization': 'Bearer '+os.environ['GH_TOKEN'], 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'pgs-trusted-release'})
+          with urllib.request.build_opener(RejectRedirect()).open(req, timeout=20) as res:
+              listing = json.load(res)
+          artifacts = listing['artifacts']
+          assert len(artifacts) == listing['total_count'] <= 100
+          matches = [a for a in artifacts if a['name'] == f'pgs-{game}-release']
+          assert len(matches) == 1
+          artifact = matches[0]
+          assert artifact['expired'] is False and 0 < artifact['size_in_bytes'] <= 4*1024*1024
+          assert type(artifact['id']) is int and artifact['id'] > 0
+          assert re.fullmatch(r'sha256:[a-f0-9]{64}', artifact['digest'])
+          request = {'gameId': game, 'sourceSha': source, 'buildRunId': run_id, 'artifactId': artifact['id'], 'artifactDigest': artifact['digest']}
+          pathlib.Path(os.environ['RUNNER_TEMP'], 'pgs-release-request.json').write_text(json.dumps(request))
+          PY
+      - name: Send OIDC-authenticated release request
+        shell: bash
+        run: |
+          set -euo pipefail
+          # No credential or request bearer is printed or made available to game code.
+          token=$(curl --fail --silent --show-error --max-time 30 \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=pgs-trusted-release" | jq -er '.value')
+          printf '::add-mask::%s\n' "$token"
+          code=$(curl --silent --show-error --max-time 300 \
+            --output "$RUNNER_TEMP/pgs-release-response.json" --write-out '%{http_code}' \
+            --header "Authorization: Bearer $token" --header 'Content-Type: application/json' \
+            --data-binary "@$RUNNER_TEMP/pgs-release-request.json" \
+            https://mcp.progamestore.online/release)
+          unset token
+          # Network errors/uncertain responses fail the run, never blindly retry writes.
+          test "$code" = 200
+          jq -e --slurpfile req "$RUNNER_TEMP/pgs-release-request.json" \
+            '.status == "COMPLETED" and .receipt.sha == $req[0].sourceSha and .receipt.source == "automatic" and .receipt.evidence.artifactId == $req[0].artifactId and .receipt.evidence.runId == $req[0].buildRunId and .receipt.evidence.artifactDigest == $req[0].artifactDigest and (.receipt.deploymentId | type == "string" and length > 0) and (.receipt.evidence.versionId | type == "string" and length > 0)' \
+            "$RUNNER_TEMP/pgs-release-response.json" >/dev/null
+          jq -r '"Verified live source: \(.receipt.sha)\nCloudflare deployment: \(.receipt.deploymentId)\nCloudflare version: \(.receipt.evidence.versionId)"' "$RUNNER_TEMP/pgs-release-response.json"
