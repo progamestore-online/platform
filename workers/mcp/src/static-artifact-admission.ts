@@ -32,9 +32,10 @@ const profile = 'pgs-static-v1';
 export const staticBuildWorkflowPath = '.github/workflows/pgs-static-build.yml';
 export const staticReleaseWorkflowPath = '.github/workflows/pgs-static-release.yml';
 export const staticReleaseAudience = 'https://mcp.progamestore.online/static-release';
-export const staticBuildSteps = Object.freeze([
-  'Build',
-  'Test',
+export const staticBuildSteps = Object.freeze(['Build', 'Test', 'Upload raw static assets']);
+export const staticPackageJobName = 'Verify and package static game';
+export const staticPackageSteps = Object.freeze([
+  'Verify and download raw static artifact',
   'Package static assets',
   'Upload static artifact',
 ]);
@@ -117,7 +118,7 @@ const invalidArchive = (): never => {
 // Index the authenticated bounded compressed ZIP once. Never retain a map of
 // expanded assets. Only this static profile uses this stricter assets-only
 // parser; do not weaken either current stateful archive or multipart policy.
-function indexStaticZip(archive: Uint8Array): Entry[] {
+function indexStaticZip(archive: Uint8Array, raw = false): Entry[] {
   if (archive.byteLength < 22 || archive.byteLength > maxArchive) return invalidArchive();
   const v = new DataView(archive.buffer, archive.byteOffset, archive.byteLength);
   let end = -1;
@@ -134,7 +135,7 @@ function indexStaticZip(archive: Uint8Array): Entry[] {
   const count = v.getUint16(end + 10, true);
   const directory = v.getUint32(end + 16, true);
   if (
-    count < 3 ||
+    count < (raw ? 1 : 3) ||
     count > 500 ||
     count !== v.getUint16(end + 8, true) ||
     directory + v.getUint32(end + 12, true) !== end
@@ -173,7 +174,13 @@ function indexStaticZip(archive: Uint8Array): Entry[] {
     const name = decode(archive.subarray(pos + 46, pos + 46 + nameSize));
     // Never silently filter out modules: reject the entire artifact, even
     // one extra Worker entry alongside otherwise valid browser assets.
-    if (!name.startsWith('assets/') || !validStaticAssetPath(name.slice(7)) || paths.has(name))
+    const path = raw ? name : name.startsWith('assets/') ? name.slice(7) : '';
+    if (
+      !validStaticAssetPath(path) ||
+      /^modules(?:\/|$)/i.test(path) ||
+      paths.has(path) ||
+      (raw && ['pgs-build-id.txt', 'pgs-release-proof.json'].includes(path))
+    )
       return invalidArchive();
     if (
       local + 30 > directory ||
@@ -210,8 +217,8 @@ function indexStaticZip(archive: Uint8Array): Entry[] {
       dataEnd += 12;
     }
     ranges.push({ start: local, end: dataEnd });
-    paths.add(name);
-    result.push({ path: name.slice(7), offset: start, compressed, size, method });
+    paths.add(path);
+    result.push({ path, offset: start, compressed, size, method });
     pos += 46 + nameSize + extra + comment;
   }
   if (pos !== end) return invalidArchive();
@@ -256,6 +263,8 @@ const proofSchema = z.strictObject({
   profile: z.literal(profile),
   source_sha: sha,
   revision_base: z.string(),
+  raw_artifact_id: positiveId,
+  raw_artifact_digest: z.string().regex(/^sha256:[a-f0-9]{64}$/),
   sha256: z.record(z.string(), hash),
 });
 
@@ -309,7 +318,13 @@ async function reviewedAssets(archive: Uint8Array, sourceSha: string) {
       return content;
     },
   });
-  return { assets, accessor, proofSha256: descriptors.get(proofEntry.path)!.sha256 };
+  return {
+    assets,
+    accessor,
+    proofSha256: descriptors.get(proofEntry.path)!.sha256,
+    rawArtifactId: proof.raw_artifact_id,
+    rawArtifactDigest: proof.raw_artifact_digest,
+  };
 }
 
 function frozen<T>(value: T): T {
@@ -436,6 +451,23 @@ export async function prepareStaticPublication(
     ))
   )
     throw new Error('Static reviewed build steps rejected');
+  if (
+    registration.buildJobName === staticPackageJobName ||
+    !(await verifyCompletedBuild(
+      repository,
+      ctx.githubReadToken,
+      request,
+      {
+        buildWorkflowPath: staticBuildWorkflowPath,
+        buildWorkflowBlobSha: registration.buildWorkflowBlobSha,
+        buildJobName: staticPackageJobName,
+        buildRequiredSteps: [...staticPackageSteps],
+      },
+      ctx.githubFetch,
+    ))
+  )
+    throw Error('Static isolated packaging steps rejected');
+
   const artifact = await fetchTrustedArtifact(
     {
       repo: repository,
@@ -464,10 +496,58 @@ export async function prepareStaticPublication(
     throw new Error('Static authenticated artifact rejected');
   // Copy authenticated compressed bytes once, retain ONLY that bounded ZIP
   // plus descriptors in the accessor; no expanded bundle is retained.
-  const { assets, accessor, proofSha256 } = await reviewedAssets(
+  const { assets, accessor, proofSha256, rawArtifactId, rawArtifactDigest } = await reviewedAssets(
     new Uint8Array(artifact.bytes),
     request.sourceSha,
   );
+  // Independently authenticate the exact raw predecessor artifact referenced
+  // in the isolated packager's proof and compare every final non-generated
+  // asset to its actual raw bytes. No raw archive is retained in the accessor.
+  if (rawArtifactId === artifact.artifactId)
+    throw Error('Static raw/final artifact identity collision');
+  const raw = await fetchTrustedArtifact(
+    {
+      repo: repository,
+      repoId: registration.repoId,
+      workflowPath: staticBuildWorkflowPath,
+      allowGitHubArtifactStoragePool: true,
+    },
+    {
+      runId: request.buildRunId,
+      sha: request.sourceSha,
+      artifactName: `pgs-${registration.gameId}-raw-static`,
+      artifactId: rawArtifactId,
+      expectedDigest: rawArtifactDigest,
+      maxBytes: maxArchive,
+    },
+    ctx.githubReadToken,
+    ctx.githubFetch,
+  );
+  if (
+    !raw.ok ||
+    raw.artifactId !== rawArtifactId ||
+    raw.digest !== rawArtifactDigest ||
+    raw.runId !== request.buildRunId ||
+    raw.sha !== request.sourceSha
+  )
+    throw Error('Static authenticated raw artifact rejected');
+  const rawEntries = indexStaticZip(raw.bytes, true);
+  const expectedAssets = new Map(
+    assets
+      .filter((a) => a.path !== 'pgs-build-id.txt' && a.path !== 'pgs-release-proof.json')
+      .map((a) => [a.path, a]),
+  );
+  if (rawEntries.length !== expectedAssets.size) throw Error('Static raw/final inventory mismatch');
+  for (const entry of rawEntries) {
+    const expected = expectedAssets.get(entry.path);
+    if (
+      !expected ||
+      entry.size !== expected.size ||
+      (await staticHash((await readEntry(raw.bytes, entry)).buffer as ArrayBuffer)) !==
+        expected.sha256
+    )
+      throw Error('Static raw/final asset mismatch');
+  }
   const manifest = staticManifestSchema.parse({
     schema: 1,
     hostingMode: 'static-r2',

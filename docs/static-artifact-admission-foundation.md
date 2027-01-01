@@ -24,8 +24,11 @@ This profile deliberately has its own reserved future protocol names:
 - Per-game caller `.github/workflows/pgs-static-release.yml` (workflow_run,
   immutable identity mode)
 - Per-game reviewed build `.github/workflows/pgs-static-build.yml` (push),
-  with exact successful Build, Test, Package static assets, Upload static
-  artifact steps, and artifact `pgs-<gameId>-static`.
+  with exact successful Build, Test, Upload raw static assets steps in the
+  game build job, and Verify and download raw static artifact, Package static
+  assets, Upload static artifact steps in distinct fresh job
+  `Verify and package static game`. Artifacts `pgs-<gameId>-raw-static` and
+  `pgs-<gameId>-static` are independently authenticated.
 
 These names are not live endpoints or installed workflows. The future trusted
 static scaffolder/release orchestration must create and review them before
@@ -33,7 +36,7 @@ admission can be configured. Legacy stateful signing/registration cannot be
 reused. The immutable OIDC subject, fixed trusted issuer and algorithm, exact
 repo/owner identities, exact reusable workflow pin, releasing run metadata,
 and independently read release workflow blob are checked. The predecessor
-build workflow blob at current main, successful named job and steps, artifact
+build workflow blob at current main, both distinct successful named jobs and steps, artifact
 run/repository/ID/digest and archive size/bytes are separately verified. The
 platform-owned broker must supply the existing per-repository **read-only**
 GitHub App token; the caller never sends credentials or chooses artifact blob
@@ -69,6 +72,8 @@ It must contain nonempty `assets/index.html`, exact
   "profile": "pgs-static-v1",
   "source_sha": "<40-char source SHA>",
   "revision_base": "/_pgs/r/<40-char source SHA>/",
+  "raw_artifact_id": 123,
+  "raw_artifact_digest": "sha256:<64-char SHA256>",
   "sha256": {
     "assets/index.html": "<64-char SHA256>",
     "assets/pgs-build-id.txt": "<64-char SHA256>",
@@ -78,7 +83,11 @@ It must contain nonempty `assets/index.html`, exact
 ```
 
 Every actual entry other than the proof itself must occur once in that
-inventory with matching SHA-256; no extras. The proof hash is computed from
+inventory with matching SHA-256; no extras. The exact raw predecessor archive ID/digest in this proof is independently
+authenticated again against the same run/repository/source. Its safe bounded
+raw paths, inventory and individual bytes must match all final assets other
+than the generated marker and proof; a different raw/final artifact is
+required and neither archive may contain Worker modules. The proof hash is computed from
 its actual authenticated archive bytes for publication evidence. The index
 must contain the exact revision base. This is a packaging smoke test, **not**
 a semantic HTML/JS/CSS URL analyzer: the audited static builder must validate
@@ -87,7 +96,7 @@ test the actual stable host entry points. The existing host policy enforces
 CSP/connect isolation and denies unpinned nonstable asset paths; no new auth
 or public origin is enabled.
 
-Admission retains only the bounded compressed archive, index and hash
+Admission retains only the bounded final compressed archive, index and hash
 descriptors, never an expanded bundle map. It independently decompresses
 and hashes one file at a time; the returned accessor accepts only an exact
 reviewed path/size/digest and rechecks the file. Returned admission and

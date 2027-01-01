@@ -11,6 +11,8 @@ register(
 const {
   prepareStaticPublication: prepare,
   staticBuildSteps,
+  staticPackageJobName,
+  staticPackageSteps,
   staticBuildWorkflowPath,
   staticReleaseAudience,
   staticReleaseWorkflowPath,
@@ -45,6 +47,8 @@ const registration = {
 const repo = `progamestore-online/${registration.gameId}`;
 const base = `https://api.github.com/repos/${repo}`;
 const download = 'https://productionresultssa1.blob.core.windows.net/synthetic.zip';
+const rawDownload = 'https://productionresultssa1.blob.core.windows.net/raw-synthetic.zip';
+const rawArtifactId = 43;
 const digest = (content) => createHash('sha256').update(Buffer.from(content)).digest('hex');
 const sha256 = (content) => `sha256:${digest(content)}`;
 const markerPath = 'assets/pgs-build-id.txt';
@@ -140,12 +144,27 @@ function files(changes = {}, proofChanges = {}) {
     profile: 'pgs-static-v1',
     source_sha: sourceSha,
     revision_base: staticRevisionBase(sourceSha),
+    raw_artifact_id: rawArtifactId,
+    raw_artifact_digest: sha256(
+      zip(
+        Object.entries(content)
+          .filter(([p]) => p !== markerPath)
+          .map(([p, v]) => [p.slice(7), v]),
+      ),
+    ),
     sha256: Object.fromEntries(Object.entries(content).map(([p, v]) => [p, digest(v)])),
     ...proofChanges,
   };
   return [...Object.entries(content), [proofPath, JSON.stringify(proof)]];
 }
 function fixture(archive = zip(files()), overrides = {}) {
+  const rawArchive =
+    overrides.rawArchive ??
+    zip(
+      files()
+        .filter(([p]) => p !== markerPath && p !== proofPath)
+        .map(([p, v]) => [p.slice(7), v]),
+    );
   const calls = [],
     guardCalls = [];
   const request = {
@@ -168,6 +187,14 @@ function fixture(archive = zip(files()), overrides = {}) {
       head_branch: 'main',
       head_sha: sourceSha,
     },
+  };
+  const rawMeta = {
+    ...meta,
+    id: rawArtifactId,
+    name: `pgs-${registration.gameId}-raw-static`,
+    size_in_bytes: rawArchive.length,
+    digest: sha256(rawArchive),
+    ...overrides.rawMeta,
   };
   const repository = {
     id: registration.repoId,
@@ -207,7 +234,7 @@ function fixture(archive = zip(files()), overrides = {}) {
     sha: registration.releaseWorkflowBlobSha,
   };
   const jobs = {
-    total_count: 1,
+    total_count: 2,
     jobs: [
       {
         name: registration.buildJobName,
@@ -216,6 +243,18 @@ function fixture(archive = zip(files()), overrides = {}) {
         status: 'completed',
         conclusion: 'success',
         steps: staticBuildSteps.map((name) => ({
+          name,
+          status: 'completed',
+          conclusion: 'success',
+        })),
+      },
+      {
+        name: staticPackageJobName,
+        run_id: runId,
+        head_sha: sourceSha,
+        status: 'completed',
+        conclusion: 'success',
+        steps: staticPackageSteps.map((name) => ({
           name,
           status: 'completed',
           conclusion: 'success',
@@ -234,6 +273,10 @@ function fixture(archive = zip(files()), overrides = {}) {
   const githubFetch = async (url, options) => {
     const u = String(url);
     calls.push(u);
+    if (u === rawDownload) {
+      assert.equal(options.headers, undefined);
+      return new Response(overrides.rawBody ?? rawArchive);
+    }
     if (u === download) {
       assert.equal(options.headers, undefined, 'App token never sent to blob storage');
       return new Response(overrides.archiveBody ?? archive);
@@ -257,7 +300,12 @@ function fixture(archive = zip(files()), overrides = {}) {
     if (path === `/actions/runs/${runId}/jobs?per_page=100`)
       return Response.json(overrides.jobs ?? jobs);
     if (path === `/actions/runs/${runId}/artifacts?per_page=100`)
-      return Response.json({ total_count: 1, artifacts: [{ ...meta, ...overrides.meta }] });
+      return Response.json({
+        total_count: 2,
+        artifacts: [{ ...meta, ...overrides.meta }, rawMeta],
+      });
+    if (path === `/actions/artifacts/${rawArtifactId}/zip`)
+      return new Response(null, { status: 302, headers: { location: rawDownload } });
     if (path === `/actions/artifacts/${artifactId}/zip`)
       return new Response(null, { status: 302, headers: { location: download } });
     throw Error(`Unexpected source read: ${path}`);
@@ -545,4 +593,90 @@ test('reject over-limit archive, file, expansion, proof and inconsistent local/c
     const f = fixture(archive);
     await assert.rejects(prepare(await signed(), f.request, f.context));
   }
+});
+
+test('isolated packaging job must independently succeed; single combined build job is not admitted', async () => {
+  for (const jobs of [
+    {
+      total_count: 1,
+      jobs: [
+        {
+          name: registration.buildJobName,
+          run_id: runId,
+          head_sha: sourceSha,
+          status: 'completed',
+          conclusion: 'success',
+          steps: [...staticBuildSteps, ...staticPackageSteps].map((name) => ({
+            name,
+            status: 'completed',
+            conclusion: 'success',
+          })),
+        },
+      ],
+    },
+    {
+      total_count: 2,
+      jobs: [
+        {
+          name: registration.buildJobName,
+          run_id: runId,
+          head_sha: sourceSha,
+          status: 'completed',
+          conclusion: 'success',
+          steps: staticBuildSteps.map((name) => ({
+            name,
+            status: 'completed',
+            conclusion: 'success',
+          })),
+        },
+        {
+          name: staticPackageJobName,
+          run_id: runId,
+          head_sha: sourceSha,
+          status: 'completed',
+          conclusion: 'success',
+          steps: staticPackageSteps.map((name) => ({
+            name,
+            status: 'completed',
+            conclusion: name === 'Package static assets' ? 'failure' : 'success',
+          })),
+        },
+      ],
+    },
+  ]) {
+    const f = fixture(undefined, { jobs });
+    await assert.rejects(prepare(await signed(), f.request, f.context), /isolated packaging steps/);
+  }
+});
+
+test('raw predecessor id/digest/run and exact raw-to-final inventory/bytes independently verified', async () => {
+  for (const overrides of [
+    { rawMeta: { id: 999 } },
+    { rawMeta: { workflow_run: { id: 999 } } },
+    { rawBody: Buffer.from('tampered') },
+  ]) {
+    const f = fixture(undefined, overrides);
+    await assert.rejects(prepare(await signed(), f.request, f.context), /raw artifact rejected/);
+  }
+  const raw = files()
+    .filter(([p]) => p !== markerPath && p !== proofPath)
+    .map(([p, v]) => [p.slice(7), v]);
+  for (const entries of [
+    raw.map(([p, v]) => [p, p === 'app.js' ? 'altered between jobs' : v]),
+    [...raw, ['extra.txt', 'extra']],
+    [...raw, ['modules/worker.js', 'export default {}']],
+  ]) {
+    const rawArchive = zip(entries);
+    const final = zip(files({}, { raw_artifact_digest: sha256(rawArchive) }));
+    const f = fixture(final, { rawArchive });
+    await assert.rejects(
+      prepare(await signed(), f.request, f.context),
+      /raw\/final|static-only artifact archive/,
+    );
+  }
+  const collision = fixture(zip(files({}, { raw_artifact_id: artifactId })));
+  await assert.rejects(
+    prepare(await signed(), collision.request, collision.context),
+    /identity collision/,
+  );
 });
