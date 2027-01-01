@@ -7,8 +7,13 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 register(
   `data:text/javascript,${encodeURIComponent(`export async function resolve(s,c,n){return s.startsWith('.') && s.endsWith('.js') && c.parentURL?.includes('/src/') ? n(s.slice(0,-3)+'.ts',c) : n(s,c)}`)}`,
 );
-const { trustedRelease, CloudflareWorkerProvider, verifyOidcToken, DurableReceiptStore } =
-  await import('../src/trusted-release.ts');
+const {
+  trustedRelease,
+  CloudflareWorkerProvider,
+  verifyOidcToken,
+  DurableReceiptStore,
+  inspectVersionHash,
+} = await import('../src/trusted-release.ts');
 const releaseKey = await generateKeyPair('RS256', { extractable: true });
 const releaseJwk = {
   ...(await exportJWK(releaseKey.publicKey)),
@@ -125,6 +130,58 @@ endRecord.writeUInt32LE(centralEntry.length, 12);
 endRecord.writeUInt32LE(localEntry.length, 16);
 const testZip = Buffer.concat([localEntry, centralEntry, endRecord]);
 const testDigest = createHash('sha256').update(testZip).digest('hex');
+
+test('version ETag comparison uses distinct IDs and fails closed without issuing a receipt', async () => {
+  const versionId = '11111111-1111-4111-8111-111111111111';
+  const deploymentId = '22222222-2222-4222-8222-222222222222';
+  const bundle = Buffer.from('export default {}');
+  const hash = createHash('sha256').update(bundle).digest('hex');
+  const response =
+    (etag, id = versionId) =>
+    async () =>
+      Response.json({ success: true, result: { id, resources: { script: { etag } } } });
+  const actual = await inspectVersionHash(
+    cfTarget,
+    versionId,
+    deploymentId,
+    bundle,
+    'fake-token',
+    response(hash),
+  );
+  assert.deepEqual(actual, { ok: true, versionId, deploymentId, localSha256: hash });
+  assert.deepEqual(
+    await inspectVersionHash(
+      cfTarget,
+      versionId,
+      deploymentId,
+      bundle,
+      'fake-token',
+      response('wrong'),
+    ),
+    { ok: false },
+  );
+  assert.deepEqual(
+    await inspectVersionHash(
+      cfTarget,
+      versionId,
+      deploymentId,
+      bundle,
+      'fake-token',
+      response(hash, deploymentId),
+    ),
+    { ok: false },
+  );
+  assert.deepEqual(
+    await inspectVersionHash(cfTarget, versionId, versionId, bundle, 'fake-token', response(hash)),
+    { ok: false },
+  );
+  assert.deepEqual(
+    await inspectVersionHash(cfTarget, versionId, deploymentId, bundle, 'fake-token', async () => {
+      throw Error('offline');
+    }),
+    { ok: false },
+  );
+});
 
 test('Cloudflare provider rejects a different account', async () => {
   assert.equal(

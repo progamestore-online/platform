@@ -143,6 +143,57 @@ export type RegisteredBinding =
   | { name: string; type: 'durable_object_namespace'; class_name: string; script_name: string }
   | { name: string; type: 'service'; service: string; environment: string };
 
+/** A comparison only: Cloudflare does not document the ETag as a bundle SHA-256 proof. */
+export async function inspectVersionHash(
+  target: Pick<RegisteredTarget, 'accountId' | 'workerName'>,
+  versionId: string,
+  deploymentId: string,
+  bundle: Uint8Array,
+  token: string,
+  fetcher: typeof fetch,
+): Promise<
+  { ok: true; versionId: string; deploymentId: string; localSha256: string } | { ok: false }
+> {
+  try {
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (
+      !/^[a-f0-9]{32}$/.test(target.accountId) ||
+      !/^[a-z0-9_][a-z0-9_-]*$/.test(target.workerName) ||
+      !uuid.test(versionId) ||
+      !uuid.test(deploymentId) ||
+      versionId.toLowerCase() === deploymentId.toLowerCase() ||
+      !token ||
+      bundle.byteLength === 0 ||
+      bundle.byteLength > 20 * 1024 * 1024
+    )
+      return { ok: false };
+    const localSha256 = Array.from(
+      new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(bundle))),
+      (byte) => byte.toString(16).padStart(2, '0'),
+    ).join('');
+    const url = `https://api.cloudflare.com/client/v4/accounts/${target.accountId}/workers/scripts/${target.workerName}/versions/${versionId}`;
+    const response = await fetcher(url, {
+      headers: { Authorization: `Bearer ${token}` },
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) return { ok: false };
+    const body = (await response.json()) as {
+      success?: unknown;
+      result?: { id?: unknown; resources?: { script?: { etag?: unknown } } };
+    };
+    if (
+      body.success !== true ||
+      body.result?.id !== versionId ||
+      body.result.resources?.script?.etag !== localSha256
+    )
+      return { ok: false };
+    return { ok: true, versionId, deploymentId, localSha256 };
+  } catch {
+    return { ok: false };
+  }
+}
+
 function canonicalBindings(bindings: RegisteredBinding[]): string | null {
   if (!Array.isArray(bindings)) return null;
   const result: string[] = [];
