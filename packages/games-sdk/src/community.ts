@@ -10,7 +10,7 @@ export interface CommunityPost {
   topic: string;
   text: string;
   author?: string;
-  url: string;
+  url?: string;
   previewUrl?: string;
   postedAt: string;
 }
@@ -53,7 +53,7 @@ export function communityPostUrl(
   post: Pick<CommunityPost, 'game' | 'sourceId' | 'url'>,
 ): string | null {
   const key = post.game === 'canvas-club' ? 'drawing' : post.game === 'influenca' ? 'post' : null;
-  if (!key || !/^[A-Za-z0-9_-]{1,80}$/.test(post.sourceId)) return null;
+  if (!key || !post.url || !/^[A-Za-z0-9_-]{1,80}$/.test(post.sourceId)) return null;
   if (
     post.game === 'canvas-club' &&
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(post.sourceId)

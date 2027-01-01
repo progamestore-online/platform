@@ -31,7 +31,7 @@ export type CommunityPost = Omit<ShareInput, 'path' | 'previewPath'> & {
   id: number;
   game: string;
   gameName: string;
-  url: string;
+  url?: string;
   previewUrl?: string;
   postedAt: string;
 };

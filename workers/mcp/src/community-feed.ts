@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { CommunityPost, CommunityStorage, ShareInput } from './community.js';
+import { publicCommunityUrl } from './community-route.js';
 
 const pageSize = 24;
 
@@ -30,7 +31,7 @@ function publicPost(entry: Entry): CommunityPost {
     topic: entry.topic,
     text: entry.text,
     author: entry.author ?? undefined,
-    url: origin + entry.path,
+    url: publicCommunityUrl(entry.game, entry.sourceId, entry.path),
     previewUrl: entry.previewPath ? origin + entry.previewPath : undefined,
     postedAt: entry.postedAt,
   };
