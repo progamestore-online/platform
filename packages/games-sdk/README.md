@@ -2,6 +2,8 @@
 
 Shared React UI and hooks for ProGameStore games.
 
+Version 0.2.3 includes GameShell safe-area layout improvements (#38) and the installed-PWA status bar (#41).
+
 ```sh
 npm install @progamestore/games react@^19
 npm install -D @types/react@^19 # TypeScript projects
@@ -27,7 +29,7 @@ export function App() {
 
 `useRooms({ gameId, roomId, baseUrl, onMessage, onStatusChange })` connects to a game's room Worker; `roomId: null` leaves it idle, and `baseUrl` defaults to the current origin. `create()` returns a room ID; set `roomId` to connect. `send(message)` sends a JSON message with a `type` string and drops it if the socket is not open. The game defines the message protocol and server-side rules. The hook returns `status`, `send`, and `create`.
 
-On main, **not in the published 0.2.2 yet**, a dropped connection retries up to eight times with exponential backoff and jitter, capped at 30 seconds; coming online or returning to a visible page can trigger a pending retry sooner. It also returns `reconnecting`, `reconnectAttempt`, and `retry()` for a manual retry. A successful connection resets the attempt count.
+A dropped connection retries up to eight times with exponential backoff and jitter, capped at 30 seconds; coming online or returning to a visible page can trigger a pending retry sooner. The hook also returns `reconnecting`, `reconnectAttempt`, and `retry()` for a manual retry. A successful connection resets the attempt count. This behavior is included in version 0.2.3.
 
 Reconnecting the socket alone does not restore a player's seat. The game's room must recognize a returning player, reserve and restore their seat, and send current state; the client must retain and present the seat credential according to that game's protocol. See the public [chess](https://github.com/progamestore-online/chess), [checkers](https://github.com/progamestore-online/checkers), and [pong](https://github.com/progamestore-online/pong) repositories for examples.
 
