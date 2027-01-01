@@ -22,19 +22,49 @@ function gameUrl(value, game) {
   }
 }
 
+// Keep in sync with the SDK's communityPostUrl; route shape is not an eligibility check.
+function communityPostUrl(post) {
+  const key = post.game === 'canvas-club' ? 'drawing' : post.game === 'influenca' ? 'post' : null;
+  if (!key || !/^[A-Za-z0-9_-]{1,80}$/.test(post.sourceId)) return null;
+  if (
+    post.game === 'canvas-club' &&
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(post.sourceId)
+  )
+    return null;
+  try {
+    const url = new URL(post.url);
+    if (
+      url.origin !== `https://${post.game}.progamestore.online` ||
+      url.username ||
+      url.password ||
+      url.pathname !== '/' ||
+      url.hash ||
+      [...url.searchParams].length !== 1 ||
+      url.searchParams.get(key) !== post.sourceId
+    )
+      return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
 function card(post) {
   const item = append(feed, 'article');
-  const link = gameUrl(post.url, post.game);
+  const link = communityPostUrl(post);
   const preview = gameUrl(post.previewUrl, post.game);
   append(item, 'p', [post.gameName, post.topic, post.author].filter(Boolean).join(' · '));
+  const content = link ? append(item, 'a') : item;
+  if (link) content.href = link;
   if (preview) {
-    const image = append(item, 'img');
+    const image = append(content, 'img');
     image.src = preview;
     image.alt = 'Post preview';
     image.loading = 'lazy';
   }
-  append(item, 'p', post.text);
-  if (link) append(item, 'a', `Open in ${post.gameName}`).href = link;
+  append(content, 'p', post.text);
+  if (link) append(content, 'span', `Open in ${post.gameName}`);
+  else append(item, 'p', 'Exact post link unavailable');
 }
 
 async function load(reset) {

@@ -22,6 +22,58 @@ export interface CommunityPage {
   next: number | null;
 }
 
+/** Look up a public post by its stable game and source identifiers. */
+export async function getCommunityPost(
+  game: string,
+  sourceId: string,
+  signal?: AbortSignal,
+): Promise<CommunityPost | null> {
+  const url = new URL(endpoint);
+  url.searchParams.set('game', game);
+  url.searchParams.set('id', sourceId);
+  const response = await fetch(url, { signal: signal ?? null, credentials: 'omit' });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error('Community post unavailable');
+  return (await response.json()).post;
+}
+
+/**
+ * Validate a known exact source route before using it as an ordinary anchor.
+ * This checks URL shape only; it does not establish public eligibility or
+ * guarantee that the source has not removed the post.
+ */
+export function communityPostUrl(
+  post: Pick<CommunityPost, 'game' | 'sourceId' | 'url'>,
+): string | null {
+  const key = post.game === 'canvas-club' ? 'drawing' : post.game === 'influenca' ? 'post' : null;
+  if (!key || !/^[A-Za-z0-9_-]{1,80}$/.test(post.sourceId)) return null;
+  if (
+    post.game === 'canvas-club' &&
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(post.sourceId)
+  )
+    return null;
+  try {
+    const url = new URL(post.url);
+    let parameterCount = 0;
+    url.searchParams.forEach(() => {
+      parameterCount++;
+    });
+    if (
+      url.origin !== `https://${post.game}.progamestore.online` ||
+      url.username ||
+      url.password ||
+      url.pathname !== '/' ||
+      url.hash ||
+      parameterCount !== 1 ||
+      url.searchParams.get(key) !== post.sourceId
+    )
+      return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
 /** Read the newest page, or use the prior page's next cursor to read older posts. */
 export async function listCommunityPosts(
   filter: CommunityFilter = {},

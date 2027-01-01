@@ -78,6 +78,17 @@ export class CommunityFeed extends DurableObject implements CommunityStorage {
     };
   }
 
+  async get(game: string, sourceId: string) {
+    const rows = this.ctx.storage.sql
+      .exec<Entry>(
+        `SELECT ${columns} FROM community_posts WHERE game = ? AND source_id = ? AND removed = 0`,
+        game,
+        sourceId,
+      )
+      .toArray();
+    return rows.length ? publicPost(rows[0]) : null;
+  }
+
   async add(game: string, gameName: string, post: ShareInput) {
     const sql = this.ctx.storage.sql;
     sql.exec(

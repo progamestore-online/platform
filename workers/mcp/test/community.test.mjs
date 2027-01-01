@@ -27,6 +27,10 @@ function fixture() {
       }),
       game: async (id) => (id === 'influenca' ? { name: 'Influenca', state: 'published' } : null),
       storage: {
+        get: async (game, id) => {
+          events.push([game, id]);
+          return id === 'known' ? { game, sourceId: id, author: 'Public creator' } : null;
+        },
         list: async (filter) => {
           events.push(filter);
           return { posts: [], next: null };
@@ -42,6 +46,21 @@ function fixture() {
     },
   };
 }
+
+test('exact lookup returns public creator and treats missing IDs as unavailable', async () => {
+  const { config } = fixture();
+  const found = await handleCommunity(new Request(`${base}?game=influenca&id=known`), config);
+  assert.equal(found.status, 200);
+  assert.equal((await found.json()).post.author, 'Public creator');
+  assert.equal(
+    (await handleCommunity(new Request(`${base}?game=influenca&id=missing`), config)).status,
+    404,
+  );
+  assert.equal(
+    (await handleCommunity(new Request(`${base}?game=influenca&id=bad%2Fid`), config)).status,
+    404,
+  );
+});
 const post = (game, body, token = writer) =>
   new Request(`${base}?game=${game}`, {
     method: 'POST',

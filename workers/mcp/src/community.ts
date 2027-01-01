@@ -36,6 +36,7 @@ export type CommunityPost = Omit<ShareInput, 'path' | 'previewPath'> & {
 };
 
 export interface CommunityStorage {
+  get(game: string, sourceId: string): Promise<CommunityPost | null>;
   list(filter: { game?: string; topic?: string; before?: number }): Promise<{
     posts: CommunityPost[];
     next: number | null;
@@ -142,6 +143,19 @@ export async function handleCommunity(request: Request, options: CommunityOption
   const url = new URL(request.url);
   const game = url.searchParams.get('game') ?? undefined;
   if (request.method === 'GET') {
+    const id = url.searchParams.get('id');
+    if (id !== null) {
+      if (!game || !slug.test(game) || !sourceId.test(id))
+        return response({ error: 'Post unavailable' }, 404, true);
+      try {
+        const post = await options.storage.get(game, id);
+        return post
+          ? response({ post }, 200, true)
+          : response({ error: 'Post unavailable' }, 404, true);
+      } catch {
+        return response({ error: 'Feed unavailable' }, 503, true);
+      }
+    }
     const topic = url.searchParams.get('topic') ?? undefined;
     const cursor = url.searchParams.get('before');
     const before = cursor ? Number(cursor) : undefined;
