@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { handleCommunity } from '../src/community.ts';
+import {
+  handleCommunity,
+  influencaCommunityStatus,
+  publishInfluencaPost,
+  removeInfluencaPost,
+} from '../src/community.ts';
 
 const writer = 'test-writer-influenca-0000000000000';
 const base = 'https://mcp.progamestore.online/v1/community/posts';
@@ -85,4 +90,83 @@ test('writes enforce game-scoped credentials and source-relative links', async (
   });
   assert.equal((await handleCommunity(deletion, config)).status, 200);
   assert.deepEqual(events.at(-1), ['influenca', '12345']);
+});
+
+test('the Influenca publisher fixes game identity and the exact public post URL', async () => {
+  const { events, config } = fixture();
+  const entry = {
+    sourceId: '9f1319c1-ee3b-4487-81cb-a726dab77f22',
+    topic: 'fashion',
+    text: ' Window light ',
+    author: ' Avery Bloom ',
+    previewPath: '/media/example',
+  };
+  assert.deepEqual(await influencaCommunityStatus(config), { ok: true });
+  assert.deepEqual(events, []);
+  for (const invalid of [
+    { ...entry, path: '/?post=another' },
+    { ...entry, game: 'another' },
+    { ...entry, sourceId: 'a&post=another' },
+    { ...entry, previewPath: '//elsewhere.example/preview' },
+    { ...entry, text: '' },
+  ]) {
+    assert.deepEqual(await publishInfluencaPost(invalid, config), { ok: false, retry: false });
+  }
+  assert.deepEqual(await removeInfluencaPost('/?post=another', config), {
+    ok: false,
+    retry: false,
+  });
+  assert.deepEqual(events, []);
+  assert.deepEqual(await publishInfluencaPost(entry, config), { ok: true });
+  assert.deepEqual(events, [
+    [
+      'influenca',
+      'Influenca',
+      {
+        ...entry,
+        text: 'Window light',
+        author: 'Avery Bloom',
+        path: `/?post=${entry.sourceId}`,
+      },
+    ],
+  ]);
+  assert.deepEqual(await removeInfluencaPost(entry.sourceId, config), { ok: true });
+  assert.deepEqual(events.at(-1), ['influenca', entry.sourceId]);
+  config.storage.add = async () => null;
+  assert.deepEqual(
+    await publishInfluencaPost(entry, config),
+    { ok: true },
+    'a tombstone is terminal',
+  );
+  assert.equal((await handleCommunity(post('influenca', drawing), config)).status, 409);
+});
+
+test('the Influenca binding status and writes honor registration and read-only mode', async () => {
+  const { events, config } = fixture();
+  const entry = { sourceId: 'valid-id', topic: 'fashion', text: 'Editorial look' };
+  const readOnly = { ...config, disabled: true };
+  assert.deepEqual(await influencaCommunityStatus(readOnly), { ok: false });
+  assert.deepEqual(await publishInfluencaPost(entry, readOnly), { ok: false, retry: true });
+  assert.deepEqual(await removeInfluencaPost(entry.sourceId, readOnly), { ok: false, retry: true });
+  const unregistered = { ...config, game: async () => null };
+  assert.deepEqual(await influencaCommunityStatus(unregistered), { ok: false });
+  assert.deepEqual(await publishInfluencaPost(entry, unregistered), { ok: false, retry: false });
+  assert.deepEqual(await removeInfluencaPost(entry.sourceId, unregistered), {
+    ok: false,
+    retry: false,
+  });
+  const registryError = {
+    ...config,
+    game: async () => {
+      throw new Error('Unavailable');
+    },
+  };
+  assert.deepEqual(await influencaCommunityStatus(registryError), { ok: false });
+  assert.deepEqual(await publishInfluencaPost(entry, registryError), { ok: false, retry: true });
+  config.storage.add = config.storage.remove = async () => {
+    throw new Error('Unavailable');
+  };
+  assert.deepEqual(await publishInfluencaPost(entry, config), { ok: false, retry: true });
+  assert.deepEqual(await removeInfluencaPost(entry.sourceId, config), { ok: false, retry: true });
+  assert.deepEqual(events, []);
 });
