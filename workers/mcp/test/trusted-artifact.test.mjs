@@ -160,3 +160,77 @@ test('artifact requests carry a timeout signal and failures remain closed', asyn
   assert.equal(calls, 1);
   assert.equal(result.ok, false);
 });
+
+test('numbered artifact blob host requires exact operator registration and strips credentials', async () => {
+  const allowed = 'productionresultssa31.blob.core.windows.net';
+  const base = mock();
+  for (const [host, registered, valid] of [
+    [allowed, [allowed], true],
+    [allowed, [], false],
+    ['productionresultssa32.blob.core.windows.net', [allowed], false],
+    ['other.blob.core.windows.net', ['other.blob.core.windows.net'], false],
+    [allowed, ['*.blob.core.windows.net'], false],
+    [allowed, [allowed, allowed], false],
+    [`${allowed}.example.org`, [allowed], false],
+  ]) {
+    let downloadCalls = 0;
+    const url = `https://${host}/archive?opaque-signed-query=example`;
+    const fetcher = async (path, init) => {
+      if (String(path).endsWith('/actions/artifacts/42/zip')) {
+        assert.equal(init.headers.Authorization, 'Bearer fake-token');
+        assert.equal(init.redirect, 'manual');
+        return new Response(null, { status: 302, headers: { location: url } });
+      }
+      if (path === url) {
+        downloadCalls++;
+        assert.equal(init.headers, undefined);
+        assert.equal(init.redirect, 'error');
+        return new Response(bytes);
+      }
+      return base(path, init);
+    };
+    const result = await fetchTrustedArtifact(
+      { ...policy, artifactRedirectHosts: registered },
+      request,
+      'fake-token',
+      fetcher,
+    );
+    assert.equal(result.ok, valid, host);
+    assert.equal(downloadCalls, valid ? 1 : 0, host);
+  }
+});
+
+test('registered artifact blob redirects must use HTTPS with no embedded credentials or second redirect', async () => {
+  const host = 'productionresultssa31.blob.core.windows.net';
+  const base = mock();
+  for (const [location, expectedCalls] of [
+    [`http://${host}/archive`, 0],
+    [`https://user:pass@${host}/archive`, 0],
+    [`https://${host}:1234/archive`, 0],
+    [`https://${host}/archive`, 1],
+  ]) {
+    let downloadCalls = 0;
+    const fetcher = async (path, init) => {
+      if (String(path).endsWith('/actions/artifacts/42/zip'))
+        return new Response(null, { status: 302, headers: { location } });
+      if (path === location) {
+        downloadCalls++;
+        assert.equal(init.headers, undefined);
+        assert.equal(init.redirect, 'error');
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://elsewhere.example/archive' },
+        });
+      }
+      return base(path, init);
+    };
+    const result = await fetchTrustedArtifact(
+      { ...policy, artifactRedirectHosts: [host] },
+      request,
+      'fake-token',
+      fetcher,
+    );
+    assert.equal(result.ok, false);
+    assert.equal(downloadCalls, expectedCalls);
+  }
+});

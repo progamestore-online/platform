@@ -3,7 +3,11 @@ import { parseArtifactManifest } from './artifact-manifest.js';
 import { VerifiedArtifactStore } from './artifact-store.js';
 import { type GitHubCredentialEnv, githubToken } from './github-app.js';
 import { R2ArtifactStoreBackend } from './r2-artifact-store.js';
-import { extractArtifact, fetchTrustedArtifact } from './trusted-artifact.js';
+import {
+  artifactBlobHostPattern,
+  extractArtifact,
+  fetchTrustedArtifact,
+} from './trusted-artifact.js';
 import { verifyReleaseInvocation } from './trusted-oidc.js';
 import {
   CloudflareWorkerProvider,
@@ -81,6 +85,11 @@ const registrationSchema = z.strictObject({
   buildJobName: z.string().min(1).max(150),
   buildRequiredSteps: z.array(z.string().min(1).max(150)).min(2).max(20),
   artifactName: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
+  artifactRedirectHosts: z
+    .array(z.string().max(100).regex(artifactBlobHostPattern))
+    .max(8)
+    .refine((hosts) => new Set(hosts).size === hosts.length)
+    .optional(),
   proofPath: path.refine((p) => p !== 'pgs-build-id.txt'),
   target: targetSchema,
 });
@@ -372,6 +381,7 @@ export async function handleTrustedPublisher(
       repo,
       repoId: registration.repoId,
       workflowPath: registration.buildWorkflowPath,
+      artifactRedirectHosts: registration.artifactRedirectHosts,
     };
     const artifact = await fetchTrustedArtifact(
       policy,

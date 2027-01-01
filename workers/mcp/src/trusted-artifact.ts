@@ -3,6 +3,8 @@ export interface ArtifactPolicy {
   repo: string;
   repoId: number;
   workflowPath: string;
+  /** Exact audited GitHub artifact blob hosts, from operator registration only. */
+  artifactRedirectHosts?: string[];
 }
 
 export interface ArtifactRequest {
@@ -18,6 +20,9 @@ export type ArtifactResult =
   | { ok: true; bytes: Uint8Array; digest: string; artifactId: number; runId: number; sha: string }
   | { ok: false; reason: string };
 
+/** GitHub Actions uses numbered production result storage accounts. This
+ * pattern only validates a candidate; it does not authorize any host globally. */
+export const artifactBlobHostPattern = /^productionresultssa[0-9]+\.blob\.core\.windows\.net$/;
 const maxBytes = 20 * 1024 * 1024;
 const failure = (): ArtifactResult => ({ ok: false, reason: 'Artifact validation failed' });
 
@@ -142,7 +147,15 @@ export async function fetchTrustedArtifact(
   fetcher: typeof fetch = fetch,
 ): Promise<ArtifactResult> {
   try {
+    const redirectHosts = policy.artifactRedirectHosts ?? [];
     if (
+      !Array.isArray(redirectHosts) ||
+      redirectHosts.length > 8 ||
+      new Set(redirectHosts).size !== redirectHosts.length ||
+      redirectHosts.some(
+        (host) =>
+          typeof host !== 'string' || host.length > 100 || !artifactBlobHostPattern.test(host),
+      ) ||
       !/^progamestore-online\/[a-z][a-z0-9-]{0,46}[a-z0-9]$/.test(policy.repo) ||
       !Number.isSafeInteger(policy.repoId) ||
       policy.repoId <= 0 ||
@@ -256,7 +269,8 @@ export async function fetchTrustedArtifact(
       url.port ||
       !(
         url.hostname === 'objects.githubusercontent.com' ||
-        url.hostname.endsWith('.actions.githubusercontent.com')
+        url.hostname.endsWith('.actions.githubusercontent.com') ||
+        redirectHosts.includes(url.hostname)
       )
     )
       return failure();

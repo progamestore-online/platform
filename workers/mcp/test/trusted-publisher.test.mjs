@@ -140,7 +140,14 @@ function scenario(bad = '') {
   const objects = new Map();
   const config = {
     TRUSTED_PUBLISHER_ENABLED: 'true',
-    TRUSTED_PUBLISHER_REGISTRATIONS: JSON.stringify([registration]),
+    TRUSTED_PUBLISHER_REGISTRATIONS: JSON.stringify([
+      bad === 'registered-blob' || bad === 'wrong-blob'
+        ? {
+            ...registration,
+            artifactRedirectHosts: ['productionresultssa31.blob.core.windows.net'],
+          }
+        : registration,
+    ]),
     TRUSTED_PUBLISHER_CF_TOKEN: 'synthetic-cf-token',
     GITHUB_APP_ID: '123',
     GITHUB_APP_INSTALLATION_ID: '456',
@@ -318,12 +325,20 @@ function scenario(bad = '') {
             location:
               bad === 'redirect'
                 ? 'https://unknown.invalid/foo'
-                : 'https://objects.githubusercontent.com/foo',
+                : bad === 'registered-blob'
+                  ? 'https://productionresultssa31.blob.core.windows.net/foo'
+                  : bad === 'wrong-blob'
+                    ? 'https://productionresultssa32.blob.core.windows.net/foo'
+                    : 'https://objects.githubusercontent.com/foo',
           },
         });
     }
-    if (u.hostname === 'objects.githubusercontent.com') {
+    if (
+      u.hostname === 'objects.githubusercontent.com' ||
+      u.hostname === 'productionresultssa31.blob.core.windows.net'
+    ) {
       assert.equal(init.headers, undefined);
+      assert.equal(init.redirect, 'error');
       return new Response(archive);
     }
     if (u.hostname === 'test-game.progamestore.online') {
@@ -526,4 +541,17 @@ test('unchanged public proof rejects before acquiring a new fence or writing any
   assert.equal(s.storedObjects, 0);
   assert.equal(s.uploads, 0);
   assert.equal(s.activations, 0);
+});
+
+test('trusted route accepts only the operator-registered artifact blob host', async () => {
+  for (const [bad, expected] of [
+    ['registered-blob', 200],
+    ['wrong-blob', 403],
+  ]) {
+    const s = scenario(bad);
+    const response = await handleTrustedPublisher(await request(), s.config, s.registry, s.fetcher);
+    assert.equal(response.status, expected);
+    assert.equal(s.activations, expected === 200 ? 1 : 0);
+    assert.equal(s.uploads, expected === 200 ? 1 : 0);
+  }
 });
