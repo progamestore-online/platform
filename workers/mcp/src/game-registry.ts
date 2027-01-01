@@ -10,7 +10,22 @@ import {
   readRepoFile,
 } from './github.js';
 import { type GitHubCredentialEnv, githubToken } from './github-app.js';
+import type { LegacyAdoptionConfig } from './legacy-adoption.js';
+import {
+  adoptionState,
+  knownLegacyGame,
+  type LegacyAdoptionAudit,
+  type LegacyAdoptionEvidence,
+  type LegacyCreationRow,
+  type LegacyGameRow,
+  type LegacySnapshot,
+  legacyAdoptionCanonical,
+  legacyAdoptionDigest,
+  loadLegacyAdoptionPolicy,
+  validObservation,
+} from './legacy-adoption-policy.js';
 import type { Template } from './scaffold.js';
+import { loadRegistration } from './trusted-publisher.js';
 import { type RecoveryEvidence, recoveryPolicy } from './trusted-recovery.js';
 import type { ReleaseEvidence, ReleaseReceipt, ReleaseState } from './trusted-release.js';
 
@@ -91,6 +106,12 @@ export class GameRegistry extends DurableObject {
       owner_id TEXT NOT NULL, confirmation_digest TEXT NOT NULL, evidence TEXT NOT NULL,
       abandoned_at TEXT NOT NULL
     )`);
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS legacy_game_adoptions (
+      game_id TEXT PRIMARY KEY COLLATE NOCASE, authorization_id TEXT NOT NULL UNIQUE,
+      owner_id TEXT NOT NULL, repo_id INTEGER NOT NULL, template TEXT NOT NULL,
+      creation_id TEXT NOT NULL, confirmation_digest TEXT NOT NULL,
+      evidence TEXT NOT NULL, adopted_at TEXT NOT NULL
+    )`);
     ctx.storage.sql.exec(
       `CREATE TABLE IF NOT EXISTS mcp_audit (user_id TEXT NOT NULL, action TEXT NOT NULL, outcome TEXT NOT NULL, created_at TEXT NOT NULL)`,
     );
@@ -112,6 +133,171 @@ export class GameRegistry extends DurableObject {
           `ALTER TABLE mcp_audit ADD COLUMN ${name} ${name === 'path_count' ? 'INTEGER' : 'TEXT'}`,
         );
     }
+  }
+
+  /** Read actual registry rows, not the synthetic legacy catalog fallback. */
+  async legacyAdoptionSnapshot(gameId: string): Promise<LegacySnapshot> {
+    return this.readLegacyAdoptionSnapshot(gameId);
+  }
+
+  private readLegacyAdoptionSnapshot(gameId: string): LegacySnapshot {
+    if (!knownLegacyGame(gameId)) throw new Error('Legacy adoption not available');
+    const sql = this.ctx.storage.sql;
+    const games = sql
+      .exec<LegacyGameRow & Record<string, string | null>>(
+        `SELECT id,name,repo,owner_id AS ownerId,state,created_at AS createdAt,description,category
+       FROM games WHERE lower(id)=?`,
+        gameId,
+      )
+      .toArray();
+    const creations = sql
+      .exec<LegacyCreationRow & Record<string, string | number | null>>(
+        `SELECT ${creationColumns} FROM creations WHERE game_id=? COLLATE NOCASE`,
+        gameId,
+      )
+      .toArray();
+    const releases = sql
+      .exec('SELECT game_id FROM trusted_releases WHERE lower(game_id)=?', gameId)
+      .toArray();
+    const audits = sql
+      .exec<LegacyAdoptionAudit & Record<string, string | number>>(
+        `SELECT game_id AS gameId,owner_id AS ownerId,authorization_id AS authorizationId,
+       confirmation_digest AS confirmationDigest,creation_id AS creationId,repo_id AS repoId,template
+       FROM legacy_game_adoptions WHERE game_id=? COLLATE NOCASE`,
+        gameId,
+      )
+      .toArray();
+    if (games.length > 1 || creations.length > 1 || audits.length > 1)
+      throw new Error('Legacy adoption state changed');
+    return {
+      game: games[0] ?? null,
+      creation: creations[0] ?? null,
+      releaseExists: releases.length > 0,
+      audit: audits[0] ?? null,
+    };
+  }
+
+  /** Exact internal one-time CAS. No external I/O, repo/scaffold or provider mutation. */
+  async adoptLegacyGame(
+    evidence: LegacyAdoptionEvidence,
+    confirmationDigest: string,
+  ): Promise<{ status: 'ADOPTED' | 'ALREADY_ADOPTED'; creationId: string }> {
+    const config = this.env as LegacyAdoptionConfig;
+    const policy = loadLegacyAdoptionPolicy(config);
+    if (
+      !policy ||
+      config.MCP_READ_ONLY === '1' ||
+      evidence.gameId !== policy.gameId ||
+      evidence.ownerId !== policy.ownerId ||
+      evidence.authorizationId !== policy.authorizationId ||
+      evidence.repoId !== policy.repoId ||
+      evidence.template !== policy.template ||
+      !validObservation(evidence.observedAt, policy, Date.now()) ||
+      evidence.github.repoId !== policy.repoId ||
+      evidence.github.repoOwnerId !== policy.repoOwnerId ||
+      evidence.github.sourceSha !== policy.baseline.sourceSha ||
+      evidence.github.adminMode !== policy.admin.mode ||
+      evidence.github.adminLogin !== policy.admin.login ||
+      evidence.github.adminUserId !== policy.admin.userId ||
+      evidence.github.adminEvidenceDigest !== policy.admin.evidenceDigest ||
+      legacyAdoptionCanonical(evidence.baseline) !== legacyAdoptionCanonical(policy.baseline) ||
+      evidence.policyDigest !== (await legacyAdoptionDigest(policy)) ||
+      !/^sha256:[a-f0-9]{64}$/.test(confirmationDigest) ||
+      (await legacyAdoptionDigest(evidence)) !== confirmationDigest
+    )
+      throw new Error('Legacy adoption confirmation mismatch');
+    const registration = loadRegistration(config, policy.gameId);
+    if (
+      !registration ||
+      registration.repoId !== policy.repoId ||
+      registration.repoOwnerId !== policy.repoOwnerId ||
+      registration.target.routeId !== policy.baseline.routeId ||
+      evidence.target.accountId !== registration.target.accountId ||
+      evidence.target.workerName !== registration.target.workerName ||
+      evidence.target.zoneId !== registration.target.zoneId ||
+      evidence.target.routeId !== registration.target.routeId ||
+      evidence.target.routePattern !== registration.target.routePattern ||
+      (await legacyAdoptionDigest(registration.target)) !== policy.baseline.targetDigest ||
+      (await legacyAdoptionDigest(registration)) !== evidence.registrationDigest
+    )
+      throw new Error('Legacy target registration changed');
+    const known = knownLegacyGame(policy.gameId)!;
+    return this.ctx.storage.transactionSync(() => {
+      // Recheck expiry and exact rows after all asynchronous work.
+      if (!validObservation(evidence.observedAt, policy, Date.now()))
+        throw new Error('Legacy adoption confirmation expired');
+      const current = this.readLegacyAdoptionSnapshot(policy.gameId);
+      const state = adoptionState(current, policy);
+      if (state === 'ALREADY_ADOPTED') {
+        if (current.audit!.confirmationDigest !== confirmationDigest)
+          throw new Error('Legacy adoption confirmation mismatch');
+        return { status: 'ALREADY_ADOPTED' as const, creationId: current.audit!.creationId };
+      }
+      if (legacyAdoptionCanonical(current) !== legacyAdoptionCanonical(evidence.snapshot))
+        throw new Error('Legacy adoption state changed');
+      const sql = this.ctx.storage.sql;
+      const g = current.game;
+      const gameRows = g
+        ? sql
+            .exec(
+              `UPDATE games SET owner_id=? WHERE id=? AND owner_id IS NULL AND repo=? RETURNING id`,
+              policy.ownerId,
+              g.id,
+              known.repo,
+            )
+            .toArray()
+        : sql
+            .exec(
+              `INSERT INTO games(id,name,repo,owner_id,state,created_at,description,category)
+            VALUES(?,?,?,?,'ready',datetime('now'),NULL,NULL) RETURNING id`,
+              known.id,
+              known.name,
+              known.repo,
+              policy.ownerId,
+            )
+            .toArray();
+      if (gameRows.length !== 1) throw new Error('Legacy ownership changed');
+      const creationId = current.creation?.creationId ?? crypto.randomUUID();
+      if (!current.creation) {
+        const created = sql
+          .exec(
+            `INSERT INTO creations
+          (creation_id,game_id,name,template,owner_id,state,reserve_step,repo_step,scaffold_step,owner_step,repo_id,error,description,category)
+          VALUES(?,?,?,?,?,'complete','done','already','already','done',?,NULL,?,?) RETURNING creation_id`,
+            creationId,
+            known.id,
+            g?.name ?? known.name,
+            policy.template,
+            policy.ownerId,
+            policy.repoId,
+            g?.description ?? null,
+            g?.category ?? null,
+          )
+          .toArray();
+        if (created.length !== 1) throw new Error('Legacy creation record changed');
+      }
+      sql.exec(
+        `INSERT INTO legacy_game_adoptions
+        (game_id,authorization_id,owner_id,repo_id,template,creation_id,confirmation_digest,evidence,adopted_at)
+        VALUES(?,?,?,?,?,?,?,?,datetime('now'))`,
+        policy.gameId,
+        policy.authorizationId,
+        policy.ownerId,
+        policy.repoId,
+        policy.template,
+        creationId,
+        confirmationDigest,
+        legacyAdoptionCanonical(evidence),
+      );
+      sql.exec(
+        `INSERT INTO mcp_audit (user_id,action,outcome,created_at,game_id,commit_sha)
+        VALUES(?,'confirm_legacy_adoption','success',datetime('now'),?,?)`,
+        policy.ownerId,
+        policy.gameId,
+        policy.baseline.sourceSha,
+      );
+      return { status: 'ADOPTED' as const, creationId };
+    });
   }
 
   /** Atomically reserve a new id or claim a failed reservation belonging to this owner. */

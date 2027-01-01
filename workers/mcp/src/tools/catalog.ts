@@ -1,4 +1,5 @@
 import type { GameRecord } from '../game-registry.js';
+import { knownLegacyGame } from '../legacy-adoption-policy.js';
 
 export const templates = ['template-realtime', 'template-turn-based', 'template-3d-persistent'];
 export const fixedGames: GameRecord[] = ['chess', 'checkers', 'pong', 'minecrast', 'roblix'].map(
@@ -23,9 +24,7 @@ export async function listGames(registry: Registry): Promise<GameRecord[]> {
     ? []
     : [
         {
-          id: 'influenca',
-          name: 'Influenca',
-          repo: 'progamestore-online/influenca',
+          ...knownLegacyGame('influenca')!,
           ownerId: null,
           state: 'unknown',
           createdAt: null,

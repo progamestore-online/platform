@@ -33,6 +33,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   list_games: read('List games'),
   deploy_status: read('Check deploy status'),
   game_info: read('Get game info'),
+  get_legacy_adoption: read('Inspect existing legacy ownership adoption'),
+  confirm_legacy_adoption: destructive('Confirm exact legacy ownership adoption'),
   game_quality: read('Get game quality report'),
   platform_guide: read('Read platform guide'),
   sdk_reference: read('Read SDK reference'),

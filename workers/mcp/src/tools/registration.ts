@@ -23,6 +23,7 @@ export interface Env extends GuardEnv, GitHubCredentialEnv {
   TRUSTED_PUBLISHER_CF_TOKEN?: string;
   TRUSTED_PUBLISHER_ARTIFACTS?: R2Bucket;
   TRUSTED_PUBLISHER_RECOVERY?: string;
+  LEGACY_GAME_ADOPTION?: string;
 }
 export interface McpProps extends Record<string, unknown> {
   token?: string;

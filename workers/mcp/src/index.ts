@@ -19,6 +19,7 @@ import { creationStatus } from './creation.js';
 import { githubToken } from './github-app.js';
 import { withBoundedBody, withOriginPolicy, withRateLimits } from './guards.js';
 import { whoami } from './identity.js';
+import { confirmLegacyAdoption, inspectLegacyAdoption } from './legacy-adoption.js';
 import { MCP_ACCESS_TOKEN_TTL_SECONDS } from './oauth-config.js';
 import { publicInventory } from './public-inventory.js';
 import { requireCreator, requireGameOwner, requireWritePermission } from './safety.js';
@@ -254,6 +255,43 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
               : undefined;
           return creationStatus(registry, creation_id, user, access);
         }),
+    );
+    this.server.registerTool(
+      'get_legacy_adoption',
+      {
+        description:
+          'Owner-authenticated, read-only inspection of an operator-pinned existing legacy game. Returns fresh confirmation evidence only after verified GitHub and unchanged production baseline; does not claim ownership, deploy, or mutate.',
+        inputSchema: { game_id: z.string().regex(/^[a-z][a-z0-9-]{0,46}[a-z0-9]$/) },
+        annotations,
+      },
+      async ({ game_id }) =>
+        result(async () => inspectLegacyAdoption(this.env, registry, await identity(), game_id)),
+    );
+    this.server.registerTool(
+      'confirm_legacy_adoption',
+      {
+        description:
+          'Explicit one-time adoption of the exact reviewed legacy owner-null registration. Requires fresh observed_at and confirmation_digest from read-only status and confirm=true. Atomic ownership/provisioning metadata only; no repository, template, Worker, gameplay, catalogue publication or deploy changes.',
+        inputSchema: {
+          game_id: z.string().regex(/^[a-z][a-z0-9-]{0,46}[a-z0-9]$/),
+          observed_at: z.string().datetime({ offset: true }),
+          confirmation_digest: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+          confirm: z.boolean(),
+        },
+        annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+      },
+      async ({ game_id, observed_at, confirmation_digest, confirm }) =>
+        result(async () =>
+          confirmLegacyAdoption(
+            this.env,
+            registry,
+            await identity(),
+            game_id,
+            observed_at,
+            confirmation_digest,
+            confirm,
+          ),
+        ),
     );
     this.server.registerTool(
       'get_trusted_release_recovery',

@@ -31,6 +31,8 @@ test('registered tools match the documented PGS inventory', async () => {
       'delete_file',
       'deploy_status',
       'publish_game',
+      'get_legacy_adoption',
+      'confirm_legacy_adoption',
       'get_trusted_release_recovery',
       'abandon_unpublished_release',
       'design_read',
