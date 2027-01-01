@@ -1,5 +1,5 @@
 import type * as React from 'react';
-import type { ReactNode } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { SoundProvider } from './SoundContext.js';
 
 export interface GameShellProps {
@@ -10,6 +10,10 @@ export interface GameShellProps {
   topbar?: ReactNode;
   /** Let the game handle the bottom safe-area inset itself. Default: false. */
   handlesBottomInset?: boolean;
+  /** Display name in the installed-app footer; defaults to the document title. */
+  gameName?: string;
+  /** Show the installed-app footer. Defaults to false when handlesBottomInset is true. */
+  statusBar?: boolean;
   /** The game itself. Sized to fill the remaining viewport. */
   children: ReactNode;
 }
@@ -28,7 +32,30 @@ export function GameShell({
   topbar,
   children,
   handlesBottomInset = false,
+  gameName,
+  statusBar = !handlesBottomInset,
 }: GameShellProps): React.JSX.Element {
+  const [installed, setInstalled] = useState(false);
+  const [touchLandscape, setTouchLandscape] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const display = window.matchMedia?.('(display-mode: standalone)');
+    const landscape = window.matchMedia?.('(orientation: landscape) and (pointer: coarse)');
+    const update = () => {
+      setInstalled(
+        Boolean(display?.matches || (navigator as Navigator & { standalone?: boolean }).standalone),
+      );
+      setTouchLandscape(Boolean(landscape?.matches));
+    };
+    update();
+    display?.addEventListener?.('change', update);
+    landscape?.addEventListener?.('change', update);
+    return () => {
+      display?.removeEventListener?.('change', update);
+      landscape?.removeEventListener?.('change', update);
+    };
+  }, []);
+  const showStatus = statusBar && installed && !touchLandscape;
   return (
     <SoundProvider>
       <div
@@ -43,7 +70,7 @@ export function GameShell({
           boxSizing: 'border-box',
           paddingTop: 'env(safe-area-inset-top, 0px)',
           paddingRight: 'env(safe-area-inset-right, 0px)',
-          paddingBottom: handlesBottomInset ? 0 : 'env(safe-area-inset-bottom, 0px)',
+          paddingBottom: showStatus || handlesBottomInset ? 0 : 'env(safe-area-inset-bottom, 0px)',
           paddingLeft: 'env(safe-area-inset-left, 0px)',
           // Games are touch-first — prevent text selection, long-press menus,
           // and the 300ms tap delay that makes games feel sluggish.
@@ -75,7 +102,48 @@ export function GameShell({
         >
           {children}
         </div>
+        {showStatus && <GameStatusBar gameName={gameName} />}
       </div>
     </SoundProvider>
+  );
+}
+
+/** Installed-app identity strip. Render inside a shell that reserves its height. */
+function GameStatusBar({ gameName }: { gameName: string | undefined }): React.JSX.Element {
+  const name = gameName || (typeof document === 'undefined' ? '' : document.title);
+  const host = typeof window === 'undefined' ? '' : window.location.host;
+  const textStyle: React.CSSProperties = {
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  };
+  return (
+    <footer
+      data-pgs-status-bar=""
+      style={{
+        boxSizing: 'border-box',
+        flexShrink: 0,
+        height: 'max(16px, env(safe-area-inset-bottom, 0px))',
+        display: 'flex',
+        alignItems: 'flex-start',
+        justifyContent: 'center',
+        gap: 4,
+        overflow: 'hidden',
+        borderTop: '1px solid var(--line, #e5e5e5)',
+        background: 'var(--panel, var(--paper))',
+        color: 'var(--muted, #666)',
+        fontSize: 10,
+        lineHeight: '15px',
+      }}
+    >
+      {name && (
+        <>
+          <span style={{ ...textStyle, color: 'var(--ink)', fontWeight: 600 }}>{name}</span>
+          <span aria-hidden="true">&middot;</span>
+        </>
+      )}
+      <span style={textStyle}>{host}</span>
+    </footer>
   );
 }

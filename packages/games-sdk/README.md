@@ -40,3 +40,7 @@ Inside `GameShell`, `useSound()` returns `muted` and `toggle`; sound starts mute
 `useLeaderboard(gameId)` returns `topScores`, `recentScores`, `loading`, `refresh`, and `submitScore(score)`, which resolves to `{ ok, rank? }`. Pass the first three to `Leaderboard`. A `LeaderboardEntry` contains `player_name`, `score`, `created_at`, and optional `user_id` and `avatar_url`.
 
 The package also exports the component prop types `GameShellProps`, `GameTopbarProps`, `GameTopbarStat`, `GameButtonProps`, `GameButtonSize`, `GameButtonVariant`, and `LeaderboardProps`, plus `RoomMessage`, `RoomStatus`, `UseRoomsOptions`, and `UseRoomsResult` for room protocols.
+
+### Installed-app status bar
+
+`GameShell` displays the game name and current host in installed PWAs. Pass `gameName="My Game"` (otherwise the document title is used); `statusBar={false}` opts out. In browser tabs and touch landscape it is hidden. The footer owns the bottom safe area while visible; otherwise the shell retains its usual inset. Games using `handlesBottomInset` keep control by default. Opting in with `statusBar` requires the game to avoid adding its own inset while the footer is visible.
