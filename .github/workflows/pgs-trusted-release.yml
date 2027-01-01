@@ -88,6 +88,24 @@ jobs:
               *) detail=UNRECOGNIZED_RESPONSE ;;
             esac
             printf '%s HTTP %s: %s\n' "$label" "$code" "$detail"
+            # Failed verified invocations may add fixed stage and proof-read
+            # classifications. Unknown or multi-line values are never printed.
+            if [[ "$detail" == 'Trusted release verification failed' || "$detail" == 'RECOVERY_REQUIRED' ]]; then
+              local stage proof_detail
+              stage=$(jq -r '.stage // empty' "$response" 2>/dev/null) || stage=''
+              case "$stage" in
+                REGISTRY_READ|GITHUB_APP|RELEASE_RUN_METADATA|CURRENT_MAIN|STATUS_READBACK|BUILD_METADATA|ARTIFACT_DOWNLOAD|ARTIFACT_EXTRACT|ARTIFACT_MANIFEST|RECEIPT_REPLAY|PUBLIC_PROOF_PREFLIGHT|FENCE_ACQUIRE|RECOVERY_READBACK|PUBLIC_PROOF_FENCED|ARTIFACT_STORE|FENCE_CHECK|PROVIDER_PUBLISH|RECEIPT_COMMIT)
+                  printf '%s verified stage: %s\n' "$label" "$stage" ;;
+                *) stage='' ;;
+              esac
+              if [[ -n "$stage" ]]; then
+                proof_detail=$(jq -r '.detail // empty' "$response" 2>/dev/null) || proof_detail=''
+                case "$proof_detail" in
+                  PUBLIC_PROOF_INVALID|PUBLIC_PROOF_NETWORK|PUBLIC_PROOF_HTTP|PUBLIC_PROOF_SIZE)
+                    printf '%s proof classification: %s\n' "$label" "$proof_detail" ;;
+                esac
+              fi
+            fi
           }
           matching_receipt() {
             jq -e --slurpfile req "$request" '

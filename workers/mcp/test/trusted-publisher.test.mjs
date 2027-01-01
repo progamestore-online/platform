@@ -347,6 +347,11 @@ function scenario(bad = '') {
     }
     if (u.hostname === 'test-game.progamestore.online') {
       assert.equal(init.headers.Authorization, undefined);
+      if (path === '/index.html' && bad === 'proof-network') throw Error('DO NOT LOG RAW ERROR');
+      if (path === '/index.html' && bad === 'proof-http')
+        return new Response('DO NOT LOG RAW BODY', { status: 403 });
+      if (path === '/index.html' && bad === 'proof-too-big')
+        return new Response(new Uint8Array(5 * 1024 * 1024 + 1));
       if (path === '/index.html')
         return new Response(
           activations || bad === 'unchanged-proof'
@@ -564,5 +569,26 @@ test('trusted route accepts only the operator-registered artifact blob host', as
     assert.equal(response.status, expected);
     assert.equal(s.activations, expected === 200 ? 1 : 0);
     assert.equal(s.uploads, expected === 200 ? 1 : 0);
+  }
+});
+
+test('proof failures before the fence expose only fixed stage/classification with no writes', async () => {
+  for (const [bad, detail] of [
+    ['proof-network', 'PUBLIC_PROOF_NETWORK'],
+    ['proof-http', 'PUBLIC_PROOF_HTTP'],
+    ['proof-too-big', 'PUBLIC_PROOF_SIZE'],
+  ]) {
+    const s = scenario(bad);
+    const res = await handleTrustedPublisher(await request(), s.config, s.registry, s.fetcher);
+    assert.equal(res.status, 403);
+    assert.deepEqual(await res.json(), {
+      error: 'Trusted release verification failed',
+      stage: 'PUBLIC_PROOF_PREFLIGHT',
+      detail,
+    });
+    assert.equal(s.state.phase, 'CREATED');
+    assert.equal(s.storedObjects, 0);
+    assert.equal(s.uploads, 0);
+    assert.equal(s.activations, 0);
   }
 });

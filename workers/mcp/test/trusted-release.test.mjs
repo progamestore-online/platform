@@ -937,3 +937,34 @@ test('Durable Object active version readback pins local Worker, class and existi
   });
   assert.equal((await provider.verifyTarget(incomplete)).ok, false);
 });
+
+test('provider invokes the native-style fetch without the provider receiver', async () => {
+  const target = { ...cfTarget, routeId: '3'.repeat(32) };
+  let calls = 0;
+  // workerd's actual native fetch throws Illegal invocation when the caller
+  // supplies the provider object as this; Node's ordinary fetch does not.
+  const receiverCheckedFetch = async function (url, init) {
+    assert.equal(this, undefined, 'must not invoke native fetch as a provider method');
+    calls++;
+    assert.equal(init.redirect, 'error');
+    if (String(url).endsWith('/manifest.json')) {
+      assert.equal(init.headers.Authorization, undefined);
+      return new Response('{"name":"test"}');
+    }
+    if (String(url).endsWith('/settings'))
+      return Response.json({ success: true, result: { bindings: [] } });
+    if (String(url).endsWith('/workers/routes'))
+      return Response.json({
+        success: true,
+        result: [{ id: target.routeId, pattern: target.routePattern, script: target.workerName }],
+      });
+    throw Error('unexpected provider request');
+  };
+  const provider = new CloudflareWorkerProvider('token', target, receiverCheckedFetch);
+  assert.equal(
+    await provider.publicAssetHash('manifest.json'),
+    createHash('sha256').update('{"name":"test"}').digest('hex'),
+  );
+  assert.equal(await provider.verifyDeployedTarget(), true);
+  assert.equal(calls, 3);
+});

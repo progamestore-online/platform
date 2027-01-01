@@ -292,7 +292,21 @@ function canonicalBindings(bindings: RegisteredBinding[], readbackWorker?: strin
   return JSON.stringify(result.sort());
 }
 
-/** Standalone experimental helper; not connected to the trusted publisher. */
+/** Fixed classification only; no response body, URL, or exception text. */
+type PublicAssetReadCode =
+  | 'PUBLIC_PROOF_INVALID'
+  | 'PUBLIC_PROOF_NETWORK'
+  | 'PUBLIC_PROOF_HTTP'
+  | 'PUBLIC_PROOF_SIZE';
+export class PublicAssetReadError extends Error {
+  readonly code: PublicAssetReadCode;
+  constructor(code: PublicAssetReadCode) {
+    super(code);
+    this.code = code;
+  }
+}
+
+/** Provider transport used by the verified, fenced trusted publisher. */
 export class CloudflareWorkerProvider {
   private readonly credential: string;
   private readonly registered: RegisteredTarget;
@@ -319,7 +333,9 @@ export class CloudflareWorkerProvider {
           }
         : undefined,
     };
-    this.fetchFn = fetchFn;
+    // Workers native fetch is a brand-checked global. Calling an unbound native
+    // function as a class property throws Illegal invocation in workerd.
+    this.fetchFn = (input, init) => fetchFn(input, init);
   }
 
   async verifyTarget(target: RegisteredTarget): Promise<{ ok: boolean; error?: string }> {
@@ -615,15 +631,20 @@ export class CloudflareWorkerProvider {
         this.registered.routePattern,
       )
     )
-      throw new Error('Invalid public proof asset');
+      throw new PublicAssetReadError('PUBLIC_PROOF_INVALID');
     const url = `https://${this.registered.routePattern.slice(0, -2)}/${path}`;
-    const response = await this.fetchFn(url, {
-      headers: { 'Cache-Control': 'no-cache' },
-      redirect: 'error',
-      signal: AbortSignal.timeout(10000),
-    });
+    let response: Response;
+    try {
+      response = await this.fetchFn(url, {
+        headers: { 'Cache-Control': 'no-cache' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+      });
+    } catch {
+      throw new PublicAssetReadError('PUBLIC_PROOF_NETWORK');
+    }
     if (response.status === 404) return null;
-    if (!response.ok || !response.body) throw new Error('Public asset read failed');
+    if (!response.ok || !response.body) throw new PublicAssetReadError('PUBLIC_PROOF_HTTP');
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
     let size = 0;
@@ -633,7 +654,7 @@ export class CloudflareWorkerProvider {
       size += part.value.byteLength;
       if (size > 5 * 1024 * 1024) {
         await reader.cancel();
-        throw new Error('Public asset too large');
+        throw new PublicAssetReadError('PUBLIC_PROOF_SIZE');
       }
       chunks.push(part.value);
     }

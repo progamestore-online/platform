@@ -11,6 +11,7 @@ import {
 import { verifyReleaseInvocation } from './trusted-oidc.js';
 import {
   CloudflareWorkerProvider,
+  PublicAssetReadError,
   type RegisteredTarget,
   type ReleaseEvidence,
   type ReleaseReceipt,
@@ -338,6 +339,31 @@ export async function handleTrustedPublisher(
   });
   if (!invocation || invocation.runId === parsed.buildRunId)
     return json(403, { error: 'Release workflow identity rejected' });
+  // Only signed, registered invocations receive fixed diagnostic stages. The
+  // values below are source constants, never derived from exception text.
+  let stage:
+    | 'REGISTRY_READ'
+    | 'GITHUB_APP'
+    | 'RELEASE_RUN_METADATA'
+    | 'CURRENT_MAIN'
+    | 'STATUS_READBACK'
+    | 'BUILD_METADATA'
+    | 'ARTIFACT_DOWNLOAD'
+    | 'ARTIFACT_EXTRACT'
+    | 'ARTIFACT_MANIFEST'
+    | 'RECEIPT_REPLAY'
+    | 'PUBLIC_PROOF_PREFLIGHT'
+    | 'FENCE_ACQUIRE'
+    | 'RECOVERY_READBACK'
+    | 'PUBLIC_PROOF_FENCED'
+    | 'ARTIFACT_STORE'
+    | 'FENCE_CHECK'
+    | 'PROVIDER_PUBLISH'
+    | 'RECEIPT_COMMIT' = 'REGISTRY_READ';
+  const diagnostic = (error: unknown) => ({
+    stage,
+    ...(error instanceof PublicAssetReadError ? { detail: error.code } : {}),
+  });
   try {
     const target = await registry.getRelease(parsed.gameId);
     if (
@@ -349,8 +375,10 @@ export async function handleTrustedPublisher(
     )
       return json(403, { error: 'Release registration does not match game' });
     // A narrow App token independently authenticates the releasing run and predecessor.
+    stage = 'GITHUB_APP';
     const token = await githubToken(config, parsed.gameId, fetcher, Date.now(), 'read');
     if (!token) return json(503, { error: 'Trusted GitHub App unavailable' });
+    stage = 'RELEASE_RUN_METADATA';
     const callingRun = await releaseRead(repo, token, `/actions/runs/${invocation.runId}`, fetcher);
     if (
       callingRun.id !== invocation.runId ||
@@ -365,6 +393,7 @@ export async function handleTrustedPublisher(
       return json(403, { error: 'Release invocation rejected' });
     // SHA from the signed releasing invocation and the predecessor's build source
     // are independently verified; neither is substituted for the other.
+    stage = 'CURRENT_MAIN';
     await currentMain(repo, token, parsed.sourceSha, fetcher);
     const provider = new CloudflareWorkerProvider(
       config.TRUSTED_PUBLISHER_CF_TOKEN,
@@ -372,6 +401,7 @@ export async function handleTrustedPublisher(
       fetcher,
     );
     if (pathname === '/release/status') {
+      stage = 'STATUS_READBACK';
       // Status never activates or writes. Only a currently verified receipt is success.
       if (target.phase === 'DEPLOYED' && target.receipt)
         return (await verifyLiveReceipt(target.receipt, provider, parsed, registration))
@@ -379,6 +409,7 @@ export async function handleTrustedPublisher(
           : json(409, { status: 'RECOVERY_REQUIRED' });
       return json(200, { status: target.phase, sha: target.artifactSha });
     }
+    stage = 'BUILD_METADATA';
     if (!(await verifyCompletedBuild(repo, token, parsed, registration, fetcher)))
       return json(403, { error: 'Reviewed build/test steps rejected' });
     const policy = {
@@ -387,6 +418,7 @@ export async function handleTrustedPublisher(
       workflowPath: registration.buildWorkflowPath,
       artifactRedirectHosts: registration.artifactRedirectHosts,
     };
+    stage = 'ARTIFACT_DOWNLOAD';
     const artifact = await fetchTrustedArtifact(
       policy,
       {
@@ -407,9 +439,10 @@ export async function handleTrustedPublisher(
     )
       return json(403, { error: 'Completed build artifact rejected' });
     // Check the complete bounded ZIP and declared marker before acquiring any write fence.
-    const manifest = await parseArtifactManifest(
-      await extractArtifact(new Uint8Array(artifact.bytes).buffer, policy, maxExpanded),
-    );
+    stage = 'ARTIFACT_EXTRACT';
+    const files = await extractArtifact(new Uint8Array(artifact.bytes).buffer, policy, maxExpanded);
+    stage = 'ARTIFACT_MANIFEST';
+    const manifest = await parseArtifactManifest(files);
     const marker = manifest.assets.find((file) => file.path === 'pgs-build-id.txt');
     const markerText = marker ? new TextDecoder().decode(marker.bytes) : '';
     const proof = manifest.assets.find((file) => file.path === registration.proofPath);
@@ -427,6 +460,7 @@ export async function handleTrustedPublisher(
       contentType: file.contentType,
     }));
     // Replay is only successful if the exact recorded deployment is still live.
+    stage = 'RECEIPT_REPLAY';
     if (target.phase === 'DEPLOYED' && target.receipt?.sha === parsed.sourceSha)
       return (await verifyLiveReceipt(target.receipt, provider, parsed, registration))
         ? json(200, { status: 'COMPLETED', receipt: target.receipt })
@@ -434,10 +468,12 @@ export async function handleTrustedPublisher(
     // Do not put a new attempt into recovery when the proposed public proof is
     // already present. A prior in-flight or uncertain attempt must still use
     // the fenced recovery path, not infer a receipt from matching bytes.
+    stage = 'PUBLIC_PROOF_PREFLIGHT';
     if (target.phase === 'CREATED' || target.phase === 'DEPLOYED') {
       if ((await provider.publicAssetHash(registration.proofPath)) === proofHash)
         return json(409, { status: 'UNCHANGED_PROOF' });
     }
+    stage = 'FENCE_ACQUIRE';
     const acquisition = await registry.beginRelease(
       parsed.gameId,
       target.ownerId,
@@ -448,6 +484,7 @@ export async function handleTrustedPublisher(
         ? json(200, { status: 'COMPLETED', receipt: acquisition.receipt })
         : json(409, { status: 'RECOVERY_REQUIRED' });
     if (acquisition.status === 'RECOVERY_REQUIRED') {
+      stage = 'RECOVERY_READBACK';
       // A lost write response or failed initial readback can be reconciled only
       // against the exact version recorded before activation. Never reactivate.
       const pending = await registry.getRelease(parsed.gameId);
@@ -483,8 +520,10 @@ export async function handleTrustedPublisher(
     try {
       // Recheck inside the fence: an external change between preflight and
       // acquisition is still ambiguous and must never trigger activation.
+      stage = 'PUBLIC_PROOF_FENCED';
       const previousSha256 = await provider.publicAssetHash(registration.proofPath);
       if (previousSha256 === proofHash) throw new Error('Release proof asset did not change');
+      stage = 'ARTIFACT_STORE';
       const store = new VerifiedArtifactStore(
         new R2ArtifactStoreBackend(config.TRUSTED_PUBLISHER_ARTIFACTS),
       );
@@ -493,7 +532,9 @@ export async function handleTrustedPublisher(
         await currentMain(repo, token, parsed.sourceSha, fetcher);
         await registry.assertReleaseAttempt(parsed.gameId, parsed.sourceSha, attempt);
       };
+      stage = 'FENCE_CHECK';
       await checkFence();
+      stage = 'PROVIDER_PUBLISH';
       const evidence = await provider.publishVerified(
         store,
         attempt,
@@ -529,9 +570,10 @@ export async function handleTrustedPublisher(
         },
       };
       // The DO commits state and complete evidence in the same fenced SQL update.
+      stage = 'RECEIPT_COMMIT';
       await registry.finishRelease(parsed.gameId, parsed.sourceSha, attempt, receipt);
       return json(200, { status: 'COMPLETED', receipt });
-    } catch {
+    } catch (error) {
       // An external effect may already have occurred. Do not re-acquire or activate
       // again; provider reconciliation by a trusted operator is required.
       try {
@@ -539,9 +581,9 @@ export async function handleTrustedPublisher(
       } catch {
         /* stale fence */
       }
-      return json(409, { status: 'RECOVERY_REQUIRED' });
+      return json(409, { status: 'RECOVERY_REQUIRED', ...diagnostic(error) });
     }
-  } catch {
-    return json(403, { error: 'Trusted release verification failed' });
+  } catch (error) {
+    return json(403, { error: 'Trusted release verification failed', ...diagnostic(error) });
   }
 }
