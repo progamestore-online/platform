@@ -106,9 +106,14 @@ export interface ReleaseState extends ReleaseTarget {
 }
 export interface ReleaseStore {
   getRelease(gameId: string): Promise<ReleaseState | null>;
-  beginRelease(gameId: string, ownerId: string, sha: string): Promise<boolean>;
-  finishRelease(gameId: string, sha: string, receipt: ReleaseReceipt): Promise<void>;
-  failRelease(gameId: string, sha: string): Promise<void>;
+  beginRelease(gameId: string, ownerId: string, sha: string): Promise<string | null>;
+  finishRelease(
+    gameId: string,
+    sha: string,
+    attemptId: string,
+    receipt: ReleaseReceipt,
+  ): Promise<void>;
+  failRelease(gameId: string, sha: string, attemptId: string): Promise<void>;
 }
 export interface TrustedReleaseProvider {
   /** Must verify an artifact from the normal successful build for this repository and SHA. */
@@ -444,8 +449,8 @@ export async function trustedRelease(
   };
   const artifact = await provider.validateArtifact(target, request.sha);
   if (artifact.sha !== request.sha) throw new Error('Artifact SHA mismatch');
-  if (!(await store.beginRelease(request.gameId, request.ownerId, request.sha)))
-    throw new Error('Release already in progress');
+  const attemptId = await store.beginRelease(request.gameId, request.ownerId, request.sha);
+  if (!attemptId) throw new Error('Release already in progress');
   let receipt: ReleaseReceipt;
   let routeId = '';
   let scriptHash = '';
@@ -473,19 +478,17 @@ export async function trustedRelease(
     };
   } catch (error) {
     // Failure identifiers refer to attempts, not Cloudflare deployment IDs.
-    try {
-      await receiptStore.write({
-        attemptId: crypto.randomUUID(),
-        workerName: request.workerName,
-        scriptHash: '',
-        routeId: '',
-        timestamp: new Date().toISOString(),
-        status: 'failure',
-        errorMessage: 'Trusted deployment failed',
-      });
-    } finally {
-      await store.failRelease(request.gameId, request.sha);
-    }
+    await receiptStore.write({
+      attemptId,
+      workerName: request.workerName,
+      scriptHash: '',
+      routeId: '',
+      timestamp: new Date().toISOString(),
+      status: 'failure',
+      errorMessage: 'Trusted deployment failed',
+    });
+    // A provider error may follow an external write. Keep the attempt locked until
+    // a trusted recovery process reconciles provider state.
     throw error;
   }
   await receiptStore.write({
@@ -496,6 +499,6 @@ export async function trustedRelease(
     timestamp: receipt.deployedAt,
     status: 'success',
   });
-  await store.finishRelease(request.gameId, request.sha, receipt);
+  await store.finishRelease(request.gameId, request.sha, attemptId, receipt);
   return receipt;
 }

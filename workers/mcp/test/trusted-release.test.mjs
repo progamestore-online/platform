@@ -407,9 +407,9 @@ function setup() {
     beginRelease: async (_id, _owner, value) => {
       state.phase = 'DEPLOYING';
       state.artifactSha = value;
-      return true;
+      return '11111111-1111-4111-8111-111111111111';
     },
-    finishRelease: async (_id, _sha, receipt) => {
+    finishRelease: async (_id, _sha, _attempt, receipt) => {
       state.phase = 'DEPLOYED';
       state.receipt = receipt;
     },
@@ -476,7 +476,7 @@ test('validates target and artifact before deploying; replay returns receipt', a
   );
   assert.equal(x.calls, 1);
 });
-test('records a safe failure and allows retry', async () => {
+test('records a safe failure and keeps an uncertain attempt locked', async () => {
   const x = setup();
   await assert.rejects(
     trustedRelease(
@@ -493,12 +493,7 @@ test('records a safe failure and allows retry', async () => {
     ),
     /provider details/,
   );
-  assert.equal(x.state.phase, 'CREATED');
-  assert.equal(x.state.error, 'Trusted deployment failed');
-  assert.equal(
-    (await trustedRelease(x.store, x.provider, oidcPolicy, request, receiptStore)).sha,
-    sha,
-  );
+  assert.equal(x.state.phase, 'DEPLOYING');
 });
 
 test('OIDC gate stores a verified receipt and rejects a wrong audience before provider calls', async () => {

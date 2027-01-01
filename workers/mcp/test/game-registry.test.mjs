@@ -355,12 +355,30 @@ test('release checkpoints persist and publish requires a matching receipt', asyn
   ).run();
   const sha = 'a'.repeat(40);
   assert.equal((await store.getRelease('new-game')).phase, 'CREATED');
-  assert.equal(await store.beginRelease('new-game', 'owner', sha), true);
+  const attempts = await Promise.all([
+    store.beginRelease('new-game', 'owner', sha),
+    store.beginRelease('new-game', 'owner', sha),
+  ]);
+  assert.equal(attempts.filter(Boolean).length, 1);
+  const first = attempts.find(Boolean);
   assert.equal((await store.getRelease('new-game')).phase, 'DEPLOYING');
-  await store.failRelease('new-game', sha);
+  await store.failRelease('new-game', sha, 'wrong-attempt');
+  assert.equal((await store.getRelease('new-game')).phase, 'DEPLOYING');
+  await store.failRelease('new-game', sha, first);
   assert.equal((await store.getRelease('new-game')).error, 'Trusted deployment failed');
-  assert.equal(await store.beginRelease('new-game', 'owner', sha), true);
-  await store.finishRelease('new-game', sha, {
+  const second = await store.beginRelease('new-game', 'owner', sha);
+  assert.ok(second);
+  assert.notEqual(second, first);
+  await assert.rejects(
+    store.finishRelease('new-game', sha, first, {
+      sha,
+      deploymentId: 'd1',
+      deployedAt: '2026-01-01T00:00:00Z',
+      source: 'automatic',
+    }),
+    /state changed/,
+  );
+  await store.finishRelease('new-game', sha, second, {
     sha,
     deploymentId: 'd1',
     deployedAt: '2026-01-01T00:00:00Z',

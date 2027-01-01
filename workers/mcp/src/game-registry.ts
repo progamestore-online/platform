@@ -63,6 +63,11 @@ export class GameRegistry extends DurableObject {
       game_id TEXT PRIMARY KEY, phase TEXT NOT NULL, artifact_sha TEXT,
       deployment_id TEXT, deployed_at TEXT, error TEXT
     )`);
+    const releaseColumns = ctx.storage.sql
+      .exec<{ name: string }>('PRAGMA table_info(trusted_releases)')
+      .toArray();
+    if (!releaseColumns.some((column) => column.name === 'attempt_id'))
+      ctx.storage.sql.exec('ALTER TABLE trusted_releases ADD COLUMN attempt_id TEXT');
     ctx.storage.sql.exec(
       `CREATE TABLE IF NOT EXISTS mcp_audit (user_id TEXT NOT NULL, action TEXT NOT NULL, outcome TEXT NOT NULL, created_at TEXT NOT NULL)`,
     );
@@ -327,23 +332,30 @@ export class GameRegistry extends DurableObject {
     return { ...row, receipt };
   }
 
-  async beginRelease(gameId: string, ownerId: string, sha: string): Promise<boolean> {
+  async beginRelease(gameId: string, ownerId: string, sha: string): Promise<string | null> {
     const target = await this.getRelease(gameId);
-    if (!target || target.ownerId !== ownerId) return false;
+    if (!target || target.ownerId !== ownerId) return null;
+    const attemptId = crypto.randomUUID();
     const rows = this.ctx.storage.sql
       .exec(
-        `INSERT INTO trusted_releases(game_id, phase, artifact_sha)
-      VALUES (?, 'DEPLOYING', ?) ON CONFLICT(game_id) DO UPDATE SET phase = 'DEPLOYING',
-      artifact_sha = excluded.artifact_sha, deployment_id = NULL, deployed_at = NULL, error = NULL
-      WHERE trusted_releases.phase != 'DEPLOYING' OR trusted_releases.artifact_sha = excluded.artifact_sha RETURNING game_id`,
+        `INSERT INTO trusted_releases(game_id, phase, artifact_sha, attempt_id)
+      VALUES (?, 'DEPLOYING', ?, ?) ON CONFLICT(game_id) DO UPDATE SET phase = 'DEPLOYING',
+      artifact_sha = excluded.artifact_sha, attempt_id = excluded.attempt_id, deployment_id = NULL, deployed_at = NULL, error = NULL
+      WHERE trusted_releases.phase != 'DEPLOYING' RETURNING game_id`,
         gameId,
         sha,
+        attemptId,
       )
       .toArray();
-    return rows.length === 1;
+    return rows.length === 1 ? attemptId : null;
   }
 
-  async finishRelease(gameId: string, sha: string, receipt: ReleaseReceipt): Promise<void> {
+  async finishRelease(
+    gameId: string,
+    sha: string,
+    attemptId: string,
+    receipt: ReleaseReceipt,
+  ): Promise<void> {
     if (
       receipt.sha !== sha ||
       receipt.source !== 'automatic' ||
@@ -354,22 +366,24 @@ export class GameRegistry extends DurableObject {
     const rows = this.ctx.storage.sql
       .exec(
         `UPDATE trusted_releases SET phase = 'DEPLOYED', deployment_id = ?, deployed_at = ?, error = NULL
-      WHERE game_id = ? AND phase = 'DEPLOYING' AND artifact_sha = ? RETURNING game_id`,
+      WHERE game_id = ? AND phase = 'DEPLOYING' AND artifact_sha = ? AND attempt_id = ? RETURNING game_id`,
         receipt.deploymentId,
         receipt.deployedAt,
         gameId,
         sha,
+        attemptId,
       )
       .toArray();
     if (!rows.length) throw new Error('Release state changed');
   }
 
-  async failRelease(gameId: string, sha: string): Promise<void> {
+  async failRelease(gameId: string, sha: string, attemptId: string): Promise<void> {
     this.ctx.storage.sql.exec(
       `UPDATE trusted_releases SET phase = 'CREATED', error = 'Trusted deployment failed'
-      WHERE game_id = ? AND phase = 'DEPLOYING' AND artifact_sha = ?`,
+      WHERE game_id = ? AND phase = 'DEPLOYING' AND artifact_sha = ? AND attempt_id = ?`,
       gameId,
       sha,
+      attemptId,
     );
   }
 
