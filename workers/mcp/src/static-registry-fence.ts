@@ -29,7 +29,7 @@ const ownerId = z.string().min(1).max(256);
 const etag = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const repo = z.string().regex(/^progamestore-online\/[a-z][a-z0-9-]{0,46}[a-z0-9]$/);
 const prior = z.strictObject({ etag, sha256: hash, pointer: staticPointerSchema }).nullable();
-const receiptSchema = z.strictObject({
+export const staticDurableReceiptSchema = z.strictObject({
   schema: z.literal(1),
   hostingMode: z.literal('static-r2'),
   source: z.literal('automatic'),
@@ -48,8 +48,8 @@ const receiptSchema = z.strictObject({
   indexSha256: hash,
   verifiedAt: z.string().datetime(),
 });
-export type StaticDurableReceipt = z.infer<typeof receiptSchema>;
-const recordSchema = z.strictObject({
+export type StaticDurableReceipt = z.infer<typeof staticDurableReceiptSchema>;
+export const staticFenceRecordSchema = z.strictObject({
   // A future platform transaction must increment this monotonic revision on
   // every relevant registration/ownership/attempt/receipt transition.
   revision: id,
@@ -69,9 +69,9 @@ const recordSchema = z.strictObject({
   releasingRunId: id,
   releasingSha: sha,
   previous: prior,
-  priorReceipt: receiptSchema.nullable(),
+  priorReceipt: staticDurableReceiptSchema.nullable(),
 });
-export type StaticFenceRecord = z.infer<typeof recordSchema>;
+export type StaticFenceRecord = z.infer<typeof staticFenceRecordSchema>;
 
 export interface StaticFenceRegistry {
   // Read one independently provisioned STATIC registration/attempt. Existing
@@ -137,7 +137,7 @@ export function createStaticFenceAdapter(game: string, attemptId: string, ctx: S
   gameId.parse(game);
   z.string().uuid().parse(attemptId);
   async function read(): Promise<StaticFenceRecord> {
-    const r = freeze(recordSchema.parse(await ctx.registry.read(game)));
+    const r = freeze(staticFenceRecordSchema.parse(await ctx.registry.read(game)));
     if (
       r.gameId !== game ||
       r.attemptId !== attemptId ||
@@ -177,7 +177,7 @@ export function createStaticFenceAdapter(game: string, attemptId: string, ctx: S
     // Re-read exact snapshot after asynchronous lineage/history checks;
     // neither stale records nor lease expiration can become a valid fence.
     if (
-      !same(recordSchema.parse(await ctx.registry.read(game)), r) ||
+      !same(staticFenceRecordSchema.parse(await ctx.registry.read(game)), r) ||
       r.leaseExpiresAt <= Date.now()
     )
       throw Error('Stale static release fence');
@@ -304,7 +304,7 @@ export function createStaticFenceAdapter(game: string, attemptId: string, ctx: S
       // below rejects extras, then compare against independently recomputed
       // values, not the reported provider evidence alone.
       const candidateReceipt = freeze(
-        receiptSchema.parse({
+        staticDurableReceiptSchema.parse({
           schema: 1,
           hostingMode: 'static-r2',
           source: 'automatic',
@@ -339,7 +339,10 @@ export function createStaticFenceAdapter(game: string, attemptId: string, ctx: S
       const final = await assertIdentity(identity);
       if (!same(final, r)) throw Error('Stale static receipt fence');
       const receipt = freeze(
-        receiptSchema.parse({ ...candidateReceipt, verifiedAt: new Date().toISOString() }),
+        staticDurableReceiptSchema.parse({
+          ...candidateReceipt,
+          verifiedAt: new Date().toISOString(),
+        }),
       );
       if ((await ctx.registry.commitReceipt(final, receipt)) !== true)
         throw Error('Static receipt CAS conflict; reconciliation required');

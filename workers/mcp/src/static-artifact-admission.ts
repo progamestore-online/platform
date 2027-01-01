@@ -40,7 +40,7 @@ export const staticPackageSteps = Object.freeze([
   'Upload static artifact',
 ]);
 
-const registrationSchema = z.strictObject({
+export const staticArtifactRegistrationSchema = z.strictObject({
   profile: z.literal(profile),
   gameId,
   ownerId,
@@ -55,7 +55,7 @@ const registrationSchema = z.strictObject({
   buildJobName: z.string().min(1).max(150),
   navigation: z.enum(['files', 'spa']),
 });
-const requestSchema = z.strictObject({
+export const staticArtifactRequestSchema = z.strictObject({
   gameId,
   sourceSha: sha,
   buildRunId: positiveId,
@@ -77,8 +77,8 @@ const currentGameSchema = z.strictObject({
   repository: z.string(),
 });
 
-export type StaticArtifactRegistration = z.infer<typeof registrationSchema>;
-export type StaticArtifactRequest = z.infer<typeof requestSchema>;
+export type StaticArtifactRegistration = z.infer<typeof staticArtifactRegistrationSchema>;
+export type StaticArtifactRequest = z.infer<typeof staticArtifactRequestSchema>;
 export type StaticAdmissionIdentity = Readonly<{
   registration: StaticArtifactRegistration;
   request: StaticArtifactRequest;
@@ -343,8 +343,8 @@ export async function prepareStaticPublication(
   input: unknown,
   ctx: StaticArtifactAdmissionContext,
 ): Promise<PreparedStaticPublication> {
-  const registration = frozen(registrationSchema.parse(ctx.registration));
-  const request = frozen(requestSchema.parse(input));
+  const registration = frozen(staticArtifactRegistrationSchema.parse(ctx.registration));
+  const request = frozen(staticArtifactRequestSchema.parse(input));
   if (registration.gameId !== request.gameId || !ctx.githubReadToken)
     throw new Error('Static registration mismatch');
   const repository = `progamestore-online/${registration.gameId}`;
