@@ -470,18 +470,41 @@ export interface ReleaseRun {
   html_url: string;
 }
 
-export async function releaseSnapshot(repo: string, token?: string) {
+export interface TrustedReleaseWorkflow {
+  releaseWorkflowPath: string;
+  repoId: number;
+  jobWorkflowRef: string;
+  jobWorkflowSha: string;
+}
+export async function releaseSnapshot(
+  repo: string,
+  token?: string,
+  trusted?: TrustedReleaseWorkflow,
+) {
   validateRepo(repo);
   const ref = (await github(token, `repos/${repo}/git/ref/heads/main`)) as {
     object?: { sha?: unknown };
   };
   if (typeof ref?.object?.sha !== 'string' || !/^[a-f0-9]{40}$/i.test(ref.object.sha))
     throw new Error('Invalid main commit');
+  const path = trusted?.releaseWorkflowPath;
+  if (trusted && (!path || !/^\.github\/workflows\/[A-Za-z0-9_-]+\.ya?ml$/.test(path)))
+    throw new Error('Invalid trusted release workflow');
+  const workflow = path?.split('/').at(-1) ?? 'deploy.yml';
+  const filter = trusted ? `&event=workflow_run&head_sha=${ref.object.sha}` : '';
   const data = (await github(
     token,
-    `repos/${repo}/actions/workflows/deploy.yml/runs?branch=main&per_page=1`,
-  )) as { workflow_runs?: unknown };
-  if (!Array.isArray(data?.workflow_runs)) throw new Error('Invalid workflow runs');
+    `repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/runs?branch=main&per_page=1${filter}`,
+  )) as { workflow_runs?: unknown; total_count?: number };
+  if (
+    !Array.isArray(data?.workflow_runs) ||
+    (trusted &&
+      (data.workflow_runs.length > 1 ||
+        !Number.isSafeInteger(data.total_count) ||
+        (data.total_count ?? -1) < data.workflow_runs.length ||
+        ((data.total_count ?? 0) > 0 && !data.workflow_runs.length)))
+  )
+    throw new Error('Invalid workflow runs');
   const run = data.workflow_runs[0] as ReleaseRun | undefined;
   if (
     run &&
@@ -493,7 +516,42 @@ export async function releaseSnapshot(repo: string, token?: string) {
       typeof run.html_url !== 'string')
   )
     throw new Error('Invalid workflow run');
-  return { mainSha: ref.object.sha, run: run ?? null };
+  if (run && trusted) {
+    const actual = run as ReleaseRun & {
+      path?: string;
+      event?: string;
+      head_branch?: string;
+      repository?: { id?: number };
+      head_repository?: { id?: number };
+      referenced_workflows?: Array<{ path?: string; sha?: string }>;
+    };
+    if (
+      actual.path !== trusted.releaseWorkflowPath ||
+      actual.event !== 'workflow_run' ||
+      actual.head_branch !== 'main' ||
+      actual.head_sha !== ref.object.sha ||
+      actual.repository?.id !== trusted.repoId ||
+      actual.head_repository?.id !== trusted.repoId ||
+      !Array.isArray(actual.referenced_workflows) ||
+      actual.referenced_workflows.length !== 1 ||
+      actual.referenced_workflows[0]?.path !== trusted.jobWorkflowRef ||
+      actual.referenced_workflows[0]?.sha !== trusted.jobWorkflowSha ||
+      actual.html_url !== `https://github.com/${repo}/actions/runs/${actual.id}`
+    )
+      throw new Error('Unverified trusted release run');
+  }
+  return {
+    mainSha: ref.object.sha,
+    run: run
+      ? {
+          id: run.id,
+          head_sha: run.head_sha,
+          status: run.status,
+          conclusion: run.conclusion,
+          html_url: run.html_url,
+        }
+      : null,
+  };
 }
 
 export async function releaseFailure(repo: string, runId: number, token?: string) {

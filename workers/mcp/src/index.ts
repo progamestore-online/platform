@@ -135,7 +135,7 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
         annotations,
       },
       async ({ game_id }) =>
-        result(async () => deployStatus(registry, game_id, await token(game_id))),
+        result(async () => deployStatus(registry, game_id, await token(game_id), fetch, this.env)),
     );
     this.server.registerTool(
       'list_files',
@@ -346,6 +346,8 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
               confirm === true,
               this.env.MCP_READ_ONLY,
               await ownerToken(user, game_id, 'read'),
+              fetch,
+              this.env,
             );
           return dry_run
             ? work()

@@ -138,9 +138,12 @@ const json = (status: number, body: unknown) =>
   });
 
 /** Registration is platform-operator configuration, not a repo file or HTTP request field. */
-export function loadRegistration(config: PublisherConfig, id: string): Registration | null {
+export function loadRegistrations(
+  config: Pick<PublisherConfig, 'TRUSTED_PUBLISHER_REGISTRATIONS'>,
+): Registration[] | null {
   try {
     const raw = config.TRUSTED_PUBLISHER_REGISTRATIONS;
+    if (raw === undefined) return [];
     if (!raw || raw.length > 65536) return null;
     const registrations = z.array(registrationSchema).min(1).max(100).parse(JSON.parse(raw));
     const ids = new Set<string>(),
@@ -163,10 +166,14 @@ export function loadRegistration(config: PublisherConfig, id: string): Registrat
       routes.add(t.routePattern);
       workers.add(workerKey);
     }
-    return registrations.find((entry) => entry.gameId === id) ?? null;
+    return registrations;
   } catch {
     return null;
   }
+}
+
+export function loadRegistration(config: PublisherConfig, id: string): Registration | null {
+  return loadRegistrations(config)?.find((entry) => entry.gameId === id) ?? null;
 }
 
 interface GitHubRead {

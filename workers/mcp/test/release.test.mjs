@@ -250,3 +250,255 @@ test('manual and missing receipts block catalog publication', async () => {
     globalThis.fetch = original;
   }
 });
+
+const pin = 'c'.repeat(40),
+  routeId = 'd'.repeat(32);
+const registration = {
+  gameId: 'owned',
+  repoId: 123,
+  repoOwnerId: 456,
+  oidcSubjectMode: 'immutable',
+  audience: 'pgs-trusted-release',
+  jobWorkflowRef: `progamestore-online/platform/.github/workflows/pgs-trusted-release.yml@${pin}`,
+  jobWorkflowSha: pin,
+  releaseWorkflowPath: '.github/workflows/owned-release.yml',
+  buildWorkflowPath: '.github/workflows/owned-build.yml',
+  buildWorkflowBlobSha: 'e'.repeat(40),
+  buildJobName: 'Build',
+  buildRequiredSteps: ['Build', 'Test'],
+  artifactName: 'pgs-owned-release',
+  proofPath: 'pgs-release-proof.json',
+  target: {
+    accountId: '1'.repeat(32),
+    zoneId: '2'.repeat(32),
+    routeId,
+    workerName: 'proowned',
+    routePattern: 'owned.progamestore.online/*',
+    bindings: ['ASSETS'],
+    bindingResources: [{ name: 'ASSETS', type: 'assets' }],
+    mainModule: 'worker.js',
+    compatibilityDate: '2026-05-01',
+    compatibilityFlags: [],
+    assetConfig: {
+      html_handling: 'auto-trailing-slash',
+      not_found_handling: 'none',
+      run_worker_first: false,
+    },
+  },
+};
+const trustedConfig = { TRUSTED_PUBLISHER_REGISTRATIONS: JSON.stringify([registration]) };
+const genuineReceipt = {
+  sha,
+  source: 'automatic',
+  deploymentId: '11111111-1111-4111-8111-111111111111',
+  deployedAt: '2027-01-01T00:00:00Z',
+  evidence: {
+    versionId: '22222222-2222-4222-8222-222222222222',
+    routeId,
+    artifactId: 42,
+    runId: 7,
+    artifactDigest: `sha256:${'f'.repeat(64)}`,
+    proofPath: registration.proofPath,
+    proofSha256: '1'.repeat(64),
+  },
+};
+function trustedScenario() {
+  const state = {
+    gameId: 'owned',
+    repo: 'progamestore-online/owned',
+    repoId: 123,
+    ownerId: 'u',
+    template: 'template-realtime',
+    phase: 'DEPLOYED',
+    artifactSha: sha,
+    receipt: genuineReceipt,
+    error: null,
+    attemptId: null,
+    pendingEvidence: null,
+    leaseExpiresAt: null,
+  };
+  const verifiedRun = {
+    id: 8,
+    head_sha: sha,
+    head_branch: 'main',
+    event: 'workflow_run',
+    path: registration.releaseWorkflowPath,
+    status: 'completed',
+    conclusion: 'success',
+    html_url: 'https://github.com/progamestore-online/owned/actions/runs/8',
+    repository: { id: 123 },
+    head_repository: { id: 123 },
+    referenced_workflows: [{ path: registration.jobWorkflowRef, sha: pin }],
+  };
+  const s = { state, run: verifiedRun, marker: sha, head: sha, legacyReads: 0, writes: 0 };
+  s.registry = {
+    ...registry,
+    getRelease: async () => structuredClone(s.state),
+    publishGame: async () => s.writes++,
+  };
+  s.fetcher = async (url) => new Response(url.includes('pgs-build-id') ? s.marker : 'ok');
+  s.github = async (url) => {
+    if (url.includes('/git/ref/')) return Response.json({ object: { sha: s.head } });
+    if (url.includes('/workflows/deploy.yml')) {
+      s.legacyReads++;
+      return Response.json({
+        workflow_runs: [{ ...verifiedRun, conclusion: 'failure', head_sha: old }],
+      });
+    }
+    if (url.includes('/workflows/owned-release.yml/runs')) {
+      const u = new URL(url);
+      assert.equal(u.searchParams.get('branch'), 'main');
+      assert.equal(u.searchParams.get('event'), 'workflow_run');
+      assert.equal(u.searchParams.get('head_sha'), s.head);
+      return Response.json({ workflow_runs: s.run ? [s.run] : [], total_count: s.run ? 1 : 0 });
+    }
+    if (url.includes('/actions/runs/8/jobs'))
+      return Response.json({ jobs: [{ steps: [{ name: 'Publisher', conclusion: 'failure' }] }] });
+    throw Error(url);
+  };
+  return s;
+}
+
+test('registered trusted current receipt and caller ignore obsolete failed legacy deployment', async () => {
+  const original = globalThis.fetch,
+    s = trustedScenario();
+  globalThis.fetch = s.github;
+  try {
+    const status = await deployStatus(s.registry, 'owned', 'token', s.fetcher, trustedConfig);
+    assert.equal(status.run.id, 8);
+    assert.equal(status.live, 'yes');
+    assert.equal(status.liveSha, sha);
+    assert.equal(status.releasePhase, 'DEPLOYED');
+    assert.equal(status.verifiedAutomaticReceipt, true);
+    assert.equal(s.legacyReads, 0);
+    const { publishGame } = await import('../src/tools/release.ts');
+    const result = await publishGame(
+      s.registry,
+      'u',
+      'owned',
+      false,
+      true,
+      undefined,
+      'token',
+      s.fetcher,
+      trustedConfig,
+    );
+    assert.equal(result.published, true);
+    assert.equal(s.writes, 1);
+    assert.equal(s.legacyReads, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('registered failure reports actual release and recovery even while old live marker is healthy', async () => {
+  const original = globalThis.fetch,
+    s = trustedScenario();
+  globalThis.fetch = s.github;
+  try {
+    s.state = {
+      ...s.state,
+      phase: 'RECOVERY_REQUIRED',
+      receipt: null,
+      error: 'Provider reconciliation required',
+    };
+    s.run = { ...s.run, conclusion: 'failure' };
+    s.marker = old;
+    const status = await deployStatus(s.registry, 'owned', 'token', s.fetcher, trustedConfig);
+    assert.equal(status.run.id, 8);
+    assert.equal(status.run.conclusion, 'failure');
+    assert.equal(status.releasePhase, 'RECOVERY_REQUIRED');
+    assert.equal(status.live, 'no');
+    assert.equal(status.liveSha, old);
+    assert.equal(status.verifiedAutomaticReceipt, false);
+    assert.equal(s.legacyReads, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('registered publisher rejects forged caller, stale source, missing/mismatched receipt and non-exact marker; invalid config never falls back', async () => {
+  const original = globalThis.fetch;
+  const { publishGame } = await import('../src/tools/release.ts');
+  try {
+    for (const bad of [
+      'build',
+      'wrong-path',
+      'wrong-pin',
+      'wrong-repo',
+      'stale',
+      'missing-receipt',
+      'bad-route',
+      'wrong-marker',
+      'marker-whitespace',
+      'no-registration',
+      'malformed-config',
+      'no-run',
+    ]) {
+      const s = trustedScenario();
+      globalThis.fetch = s.github;
+      let cfg = trustedConfig;
+      if (bad === 'build') s.run.event = 'push';
+      if (bad === 'wrong-path') s.run.path = registration.buildWorkflowPath;
+      if (bad === 'wrong-pin')
+        s.run.referenced_workflows = [{ path: registration.jobWorkflowRef, sha: old }];
+      if (bad === 'wrong-repo') s.run.head_repository = { id: 999 };
+      if (bad === 'stale') s.head = old;
+      if (bad === 'missing-receipt') s.state.receipt = null;
+      if (bad === 'bad-route')
+        s.state.receipt = {
+          ...genuineReceipt,
+          evidence: { ...genuineReceipt.evidence, routeId: '9'.repeat(32) },
+        };
+      if (bad === 'wrong-marker') s.marker = old;
+      if (bad === 'marker-whitespace') s.marker = ` ${sha}\n`;
+      if (bad === 'no-registration') cfg = {};
+      if (bad === 'malformed-config') cfg = { TRUSTED_PUBLISHER_REGISTRATIONS: '{' };
+      if (bad === 'no-run') s.run = null;
+      const result = await publishGame(
+        s.registry,
+        'u',
+        'owned',
+        false,
+        true,
+        undefined,
+        'token',
+        s.fetcher,
+        cfg,
+      );
+      assert.equal(result.published, false, bad);
+      assert.equal(s.writes, 0, bad);
+      assert.equal(s.legacyReads, 0, bad);
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('registered skipped or failed run still reports the exact public marker but never live yes without verified receipt', async () => {
+  const original = globalThis.fetch;
+  try {
+    for (const conclusion of ['skipped', 'failure']) {
+      const s = trustedScenario();
+      globalThis.fetch = s.github;
+      s.state = {
+        ...s.state,
+        phase: conclusion === 'skipped' ? 'CREATED' : 'RECOVERY_REQUIRED',
+        receipt: null,
+      };
+      s.run = { ...s.run, conclusion };
+      for (const marker of [sha, old]) {
+        s.marker = marker;
+        const status = await deployStatus(s.registry, 'owned', 'token', s.fetcher, trustedConfig);
+        assert.equal(status.mainSha, sha);
+        assert.equal(status.run.id, 8);
+        assert.equal(status.run.conclusion, conclusion);
+        assert.equal(status.liveSha, marker);
+        assert.equal(status.live, 'no');
+        assert.equal(status.verifiedAutomaticReceipt, false);
+      }
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+});
