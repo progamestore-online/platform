@@ -3,6 +3,7 @@
 // Do not substitute legacy PUT /scripts/{name}: it creates OR overwrites.
 import { z } from 'zod';
 import { parseArtifactManifest } from './artifact-manifest.js';
+import { type FirstAssetEntry, firstAssetManifest } from './first-asset-proof.js';
 import type { PendingProvisionLedger } from './pending-provision.js';
 import { extractArtifact, fetchTrustedArtifact } from './trusted-artifact.js';
 import { trustedBuildJobName, trustedBuildRequiredSteps } from './trusted-build-scaffold.js';
@@ -28,6 +29,8 @@ interface BuildEvidence extends Request {
   releaseSha: string;
   proofSha256: string;
   markerSha256: string;
+  assetManifestSha256: string;
+  assets: readonly Readonly<FirstAssetEntry>[];
 }
 const verifiedBuilds = new WeakMap<BuildEvidence, string>();
 const maxArchive = 4 * 1024 * 1024;
@@ -196,12 +199,17 @@ export async function verifyInitialBuild(
     [...all].some(([path, digest]) => parsedProof.sha256[path] !== digest)
   )
     throw new Error('First artifact proof rejected');
+  const assetBytes = await firstAssetManifest(
+    manifest.assets.map((f) => ({ path: f.path, size: f.bytes.byteLength, sha256: f.sha256 })),
+  );
   const evidence = Object.freeze({
     ...input,
     releaseRunId: invocation.runId,
     releaseSha: invocation.sha,
     proofSha256: proof.sha256,
     markerSha256: marker.sha256,
+    assetManifestSha256: assetBytes.sha256,
+    assets: assetBytes.entries,
   });
   verifiedBuilds.set(evidence, JSON.stringify(pending));
   return evidence;
