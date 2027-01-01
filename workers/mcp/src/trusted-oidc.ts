@@ -42,9 +42,10 @@ export async function verifyTrustedOidc(
       issuer,
       audience: policy.audience,
       algorithms: ['RS256'],
-      requiredClaims: ['iss', 'aud', 'exp', 'nbf', 'iat'],
+      requiredClaims: ['iss', 'aud', 'exp', 'nbf', 'iat', 'sub'],
     });
     return (
+      payload.sub === `repo:${policy.repository}:ref:${policy.ref}` &&
       payload.repository === policy.repository &&
       payload.repository_id === policy.repositoryId &&
       payload.ref === policy.ref &&

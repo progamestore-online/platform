@@ -31,6 +31,7 @@ after(() => {
 async function token(changes = {}, signingKey = keys.privateKey) {
   const now = Math.floor(Date.now() / 1000);
   return new SignJWT({
+    sub: `repo:${policy.repository}:ref:${policy.ref}`,
     repository: policy.repository,
     repository_id: policy.repositoryId,
     ref: policy.ref,
@@ -54,6 +55,7 @@ test('verifies signed identity and rejects invalid or unregistered claims', asyn
   assert.equal(await verifyTrustedOidc(await token({}, other.privateKey), policy), false);
   for (const changes of [
     { aud: 'wrong' },
+    { sub: 'repo:progamestore-online/other:ref:refs/heads/main' },
     { repository: 'progamestore-online/other' },
     { repository_id: '124' },
     { ref: 'refs/heads/other' },
@@ -72,6 +74,7 @@ test('verifies signed identity and rejects invalid or unregistered claims', asyn
       iat: now,
       nbf: now - 1,
       exp: now + 300,
+      sub: `repo:${policy.repository}:ref:${policy.ref}`,
       repository: policy.repository,
       repository_id: policy.repositoryId,
       ref: policy.ref,
@@ -91,6 +94,7 @@ test('verifies signed identity and rejects invalid or unregistered claims', asyn
 
 test('rejects wrong issuer', async () => {
   const wrongIssuer = await new SignJWT({
+    sub: `repo:${policy.repository}:ref:${policy.ref}`,
     repository: policy.repository,
     repository_id: policy.repositoryId,
     ref: policy.ref,
@@ -116,6 +120,7 @@ test('rejects missing required claim (nbf)', async () => {
     aud: policy.audience,
     iat: now,
     exp: now + 300,
+    sub: `repo:${policy.repository}:ref:${policy.ref}`,
     repository: policy.repository,
     repository_id: policy.repositoryId,
     ref: policy.ref,

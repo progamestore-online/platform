@@ -13,6 +13,7 @@ const {
   verifyOidcToken,
   DurableReceiptStore,
   inspectVersionHash,
+  unavailableTrustedPublisher,
 } = await import('../src/trusted-release.ts');
 const releaseKey = await generateKeyPair('RS256', { extractable: true });
 const releaseJwk = {
@@ -53,6 +54,7 @@ test('OIDC verification requires a valid signature and registered claims', async
     iat: now,
     nbf: now - 1,
     exp: now + 300,
+    sub: `repo:${opts.repository}:ref:${opts.ref}`,
     repository: opts.repository,
     repository_id: opts.repositoryId,
     ref: opts.ref,
@@ -362,6 +364,7 @@ async function releaseToken(audience = oidcPolicy.audience) {
     iat: now,
     nbf: now - 1,
     exp: now + 300,
+    sub: `repo:${oidcPolicy.repository}:ref:${oidcPolicy.ref}`,
     repository: oidcPolicy.repository,
     repository_id: oidcPolicy.repositoryId,
     ref: oidcPolicy.ref,
@@ -589,4 +592,12 @@ test('writes a durable failure receipt and rethrows deployment error', async () 
   assert.equal(record.deploymentId, undefined);
   assert.equal(record.status, 'failure');
   assert.equal(record.errorMessage, 'Trusted deployment failed');
+});
+
+test('publisher is disabled by default and remains unavailable without trusted registration', async () => {
+  for (const flag of [undefined, 'false', 'true']) {
+    const response = unavailableTrustedPublisher(flag);
+    assert.equal(response.status, 503);
+    assert.match((await response.json()).error, flag === 'true' ? /not configured/ : /disabled/);
+  }
 });

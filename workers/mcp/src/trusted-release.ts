@@ -502,3 +502,16 @@ export async function trustedRelease(
   await store.finishRelease(request.gameId, request.sha, attemptId, receipt);
   return receipt;
 }
+
+/** The publisher is unavailable until registration and the full verification chain are wired. */
+export function unavailableTrustedPublisher(enabled?: string): Response {
+  return Response.json(
+    {
+      error:
+        enabled === 'true'
+          ? 'Trusted publisher is not configured'
+          : 'Trusted publisher is disabled',
+    },
+    { status: 503, headers: { 'Cache-Control': 'no-store' } },
+  );
+}
