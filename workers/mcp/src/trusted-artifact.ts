@@ -5,6 +5,8 @@ export interface ArtifactPolicy {
   workflowPath: string;
   /** Exact audited GitHub artifact blob hosts, from operator registration only. */
   artifactRedirectHosts?: string[];
+  /** Operator opt-in for the rotating, narrowly named GitHub Actions results pool. */
+  allowGitHubArtifactStoragePool?: boolean;
 }
 
 export interface ArtifactRequest {
@@ -22,7 +24,7 @@ export type ArtifactResult =
 
 /** GitHub Actions uses numbered production result storage accounts. This
  * pattern only validates a candidate; it does not authorize any host globally. */
-export const artifactBlobHostPattern = /^productionresultssa[0-9]+\.blob\.core\.windows\.net$/;
+export const artifactBlobHostPattern = /^productionresultssa[0-9]{1,3}\.blob\.core\.windows\.net$/;
 const maxBytes = 20 * 1024 * 1024;
 const failure = (): ArtifactResult => ({ ok: false, reason: 'Artifact validation failed' });
 
@@ -148,7 +150,17 @@ export async function fetchTrustedArtifact(
 ): Promise<ArtifactResult> {
   try {
     const redirectHosts = policy.artifactRedirectHosts ?? [];
+    const allowPool = policy.allowGitHubArtifactStoragePool === true;
     if (
+      (policy.allowGitHubArtifactStoragePool !== undefined &&
+        typeof policy.allowGitHubArtifactStoragePool !== 'boolean') ||
+      (allowPool &&
+        (!Number.isSafeInteger(request.artifactId) ||
+          (request.artifactId ?? 0) <= 0 ||
+          typeof request.expectedDigest !== 'string' ||
+          !/^sha256:[a-f0-9]{64}$/.test(request.expectedDigest))) ||
+      (request.maxBytes !== undefined &&
+        (!Number.isSafeInteger(request.maxBytes) || request.maxBytes <= 0)) ||
       !Array.isArray(redirectHosts) ||
       redirectHosts.length > 8 ||
       new Set(redirectHosts).size !== redirectHosts.length ||
@@ -228,6 +240,13 @@ export async function fetchTrustedArtifact(
         expired?: unknown;
         size_in_bytes?: unknown;
         digest?: unknown;
+        workflow_run?: {
+          id?: unknown;
+          repository_id?: unknown;
+          head_repository_id?: unknown;
+          head_branch?: unknown;
+          head_sha?: unknown;
+        };
       }>;
     };
     if (
@@ -250,7 +269,13 @@ export async function fetchTrustedArtifact(
       (request.artifactId !== undefined && artifact.id !== request.artifactId) ||
       (request.expectedDigest !== undefined && artifact.digest !== request.expectedDigest) ||
       typeof artifact.digest !== 'string' ||
-      !/^sha256:[a-f0-9]{64}$/.test(artifact.digest)
+      !/^sha256:[a-f0-9]{64}$/.test(artifact.digest) ||
+      (allowPool &&
+        (artifact.workflow_run?.id !== request.runId ||
+          artifact.workflow_run?.repository_id !== policy.repoId ||
+          artifact.workflow_run?.head_repository_id !== policy.repoId ||
+          artifact.workflow_run?.head_branch !== 'main' ||
+          artifact.workflow_run?.head_sha !== request.sha))
     )
       return failure();
     const redirect = await fetcher(`${base}/actions/artifacts/${artifact.id}/zip`, {
@@ -270,7 +295,8 @@ export async function fetchTrustedArtifact(
       !(
         url.hostname === 'objects.githubusercontent.com' ||
         url.hostname.endsWith('.actions.githubusercontent.com') ||
-        redirectHosts.includes(url.hostname)
+        redirectHosts.includes(url.hostname) ||
+        (allowPool && artifactBlobHostPattern.test(url.hostname))
       )
     )
       return failure();

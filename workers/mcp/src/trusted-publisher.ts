@@ -93,6 +93,7 @@ const registrationSchema = z.strictObject({
     .max(8)
     .refine((hosts) => new Set(hosts).size === hosts.length)
     .optional(),
+  allowGitHubArtifactStoragePool: z.boolean().optional(),
   proofPath: path.refine((p) => p !== 'pgs-build-id.txt'),
   target: targetSchema,
 });
@@ -417,6 +418,7 @@ export async function handleTrustedPublisher(
       repoId: registration.repoId,
       workflowPath: registration.buildWorkflowPath,
       artifactRedirectHosts: registration.artifactRedirectHosts,
+      allowGitHubArtifactStoragePool: registration.allowGitHubArtifactStoragePool,
     };
     stage = 'ARTIFACT_DOWNLOAD';
     const artifact = await fetchTrustedArtifact(

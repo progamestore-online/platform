@@ -150,7 +150,9 @@ function scenario(bad = '') {
             ...registration,
             artifactRedirectHosts: ['productionresultssa31.blob.core.windows.net'],
           }
-        : registration,
+        : bad === 'rotating-blob' || bad === 'pool-lookalike'
+          ? { ...registration, allowGitHubArtifactStoragePool: true }
+          : registration,
     ]),
     TRUSTED_PUBLISHER_CF_TOKEN: 'synthetic-cf-token',
     GITHUB_APP_ID: '123',
@@ -319,6 +321,13 @@ function scenario(bad = '') {
               expired: false,
               size_in_bytes: archive.length,
               digest: artifactDigest,
+              workflow_run: {
+                id: 7,
+                repository_id: 123,
+                head_repository_id: 123,
+                head_branch: 'main',
+                head_sha: sourceSha,
+              },
             },
           ],
         });
@@ -333,13 +342,18 @@ function scenario(bad = '') {
                   ? 'https://productionresultssa31.blob.core.windows.net/foo'
                   : bad === 'wrong-blob'
                     ? 'https://productionresultssa32.blob.core.windows.net/foo'
-                    : 'https://objects.githubusercontent.com/foo',
+                    : bad === 'rotating-blob'
+                      ? 'https://productionresultssa30.blob.core.windows.net/foo'
+                      : bad === 'pool-lookalike'
+                        ? 'https://productionresultssa30.blob.core.windows.net.evil.invalid/foo'
+                        : 'https://objects.githubusercontent.com/foo',
           },
         });
     }
     if (
       u.hostname === 'objects.githubusercontent.com' ||
-      u.hostname === 'productionresultssa31.blob.core.windows.net'
+      u.hostname === 'productionresultssa31.blob.core.windows.net' ||
+      u.hostname === 'productionresultssa30.blob.core.windows.net'
     ) {
       assert.equal(init.headers, undefined);
       assert.equal(init.redirect, 'error');
@@ -590,5 +604,18 @@ test('proof failures before the fence expose only fixed stage/classification wit
     assert.equal(s.storedObjects, 0);
     assert.equal(s.uploads, 0);
     assert.equal(s.activations, 0);
+  }
+});
+
+test('real trusted route explicitly opts into verified GitHub pool rotation, never unrelated domains', async () => {
+  for (const [bad, expected] of [
+    ['rotating-blob', 200],
+    ['pool-lookalike', 403],
+  ]) {
+    const s = scenario(bad);
+    const response = await handleTrustedPublisher(await request(), s.config, s.registry, s.fetcher);
+    assert.equal(response.status, expected);
+    assert.equal(s.activations, expected === 200 ? 1 : 0);
+    assert.equal(s.uploads, expected === 200 ? 1 : 0);
   }
 });

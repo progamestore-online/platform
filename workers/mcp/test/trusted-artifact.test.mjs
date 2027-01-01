@@ -97,6 +97,13 @@ function mock(changes = {}) {
             expired: false,
             size_in_bytes: bytes.length,
             digest: changes.digest ?? digest,
+            workflow_run: changes.artifactRun ?? {
+              id: 7,
+              repository_id: 123,
+              head_repository_id: 123,
+              head_branch: 'main',
+              head_sha: sha,
+            },
           },
         ],
       });
@@ -232,5 +239,137 @@ test('registered artifact blob redirects must use HTTPS with no embedded credent
     );
     assert.equal(result.ok, false);
     assert.equal(downloadCalls, expectedCalls);
+  }
+});
+
+test('explicit GitHub production-results pool opt-in accepts rotation only with exact artifact provenance', async () => {
+  const exact = { ...request, artifactId: 42, expectedDigest: digest, maxBytes: 4 * 1024 * 1024 };
+  const poolPolicy = { ...policy, allowGitHubArtifactStoragePool: true };
+  for (const [host, valid] of [
+    ['productionresultssa30.blob.core.windows.net', true],
+    ['productionresultssa31.blob.core.windows.net', true],
+    ['productionresultssa3.blob.core.windows.net', true],
+    ['productionresultssa123.blob.core.windows.net', true],
+    ['productionresultssa1234.blob.core.windows.net', false],
+    ['productionresultssa.blob.core.windows.net', false],
+    ['productionresultssa30.blob.core.windows.net.example.org', false],
+    ['other.blob.core.windows.net', false],
+    ['evilproductionresultssa30.blob.core.windows.net', false],
+    ['productionresultssa30.blob.core.windows.net.', false],
+  ]) {
+    const location = `https://${host}/signed-artifact?opaque=example`;
+    const base = mock();
+    let downloads = 0;
+    const fetcher = async (url, init) => {
+      if (String(url).endsWith('/actions/artifacts/42/zip')) {
+        assert.equal(
+          url,
+          'https://api.github.com/repos/progamestore-online/my-game/actions/artifacts/42/zip',
+        );
+        assert.equal(init.headers.Authorization, 'Bearer fake-token');
+        assert.equal(init.redirect, 'manual');
+        return new Response(null, { status: 302, headers: { location } });
+      }
+      if (url === location) {
+        downloads++;
+        assert.equal(init.headers, undefined);
+        assert.equal(init.redirect, 'error');
+        return new Response(bytes);
+      }
+      return base(url, init);
+    };
+    const result = await fetchTrustedArtifact(poolPolicy, exact, 'fake-token', fetcher);
+    assert.equal(result.ok, valid, host);
+    assert.equal(downloads, valid ? 1 : 0, host);
+  }
+  for (const invalid of [
+    { ...exact, artifactId: undefined },
+    { ...exact, expectedDigest: undefined },
+    { ...exact, artifactId: 43 },
+    { ...exact, expectedDigest: `sha256:${'0'.repeat(64)}` },
+    { ...exact, maxBytes: NaN },
+    { ...exact, maxBytes: 1 },
+  ])
+    assert.equal((await fetchTrustedArtifact(poolPolicy, invalid, 'fake-token', mock())).ok, false);
+  for (const artifactRun of [
+    null,
+    { id: 8, repository_id: 123, head_repository_id: 123, head_branch: 'main', head_sha: sha },
+    { id: 7, repository_id: 123, head_repository_id: 999, head_branch: 'main', head_sha: sha },
+    {
+      id: 7,
+      repository_id: 123,
+      head_repository_id: 123,
+      head_branch: 'main',
+      head_sha: 'b'.repeat(40),
+    },
+  ])
+    assert.equal(
+      (
+        await fetchTrustedArtifact(
+          poolPolicy,
+          exact,
+          'fake-token',
+          mock({ artifactRun: artifactRun ?? {} }),
+        )
+      ).ok,
+      false,
+    );
+});
+
+test('opted-in storage pool never accepts a metadata redirect, non-302, second redirect, or changed bytes', async () => {
+  const exact = { ...request, artifactId: 42, expectedDigest: digest, maxBytes: 4 * 1024 * 1024 };
+  const poolPolicy = { ...policy, allowGitHubArtifactStoragePool: true };
+  const location = 'https://productionresultssa30.blob.core.windows.net/artifact';
+  for (const variant of [
+    'metadata',
+    'wrong-code',
+    'http',
+    'user-info',
+    'custom-port',
+    'secondary',
+    'wrong-bytes',
+  ]) {
+    const base = mock();
+    let calls = 0;
+    const target =
+      variant === 'http'
+        ? location.replace('https:', 'http:')
+        : variant === 'user-info'
+          ? location.replace('https://', 'https://user:pass@')
+          : variant === 'custom-port'
+            ? location.replace('/artifact', ':1234/artifact')
+            : location;
+    const fetcher = async (url, init) => {
+      if (
+        variant === 'metadata' &&
+        url === 'https://api.github.com/repos/progamestore-online/my-game'
+      ) {
+        assert.equal(init.redirect, 'error');
+        return new Response(null, { status: 302, headers: { location } });
+      }
+      if (String(url).endsWith('/actions/artifacts/42/zip'))
+        return new Response(null, {
+          status: variant === 'wrong-code' ? 307 : 302,
+          headers: { location: target },
+        });
+      if (url === target) {
+        calls++;
+        assert.equal(init.headers, undefined);
+        assert.equal(init.redirect, 'error');
+        if (variant === 'secondary')
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://productionresultssa31.blob.core.windows.net/other' },
+          });
+        return new Response(new Uint8Array(bytes.length));
+      }
+      return base(url, init);
+    };
+    assert.equal(
+      (await fetchTrustedArtifact(poolPolicy, exact, 'fake-token', fetcher)).ok,
+      false,
+      variant,
+    );
+    assert.equal(calls, ['secondary', 'wrong-bytes'].includes(variant) ? 1 : 0, variant);
   }
 });
