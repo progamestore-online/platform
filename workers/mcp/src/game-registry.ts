@@ -25,6 +25,13 @@ export interface GameRecord extends Record<string, string | null> {
 export type CreationStep = 'pending' | 'done' | 'already' | 'failed';
 export type CreationState = 'running' | 'failed' | 'complete';
 
+export type ReleaseAcquisitionResult =
+  | { status: 'ACQUIRED'; attemptId: string; leaseExpiresAt: number }
+  | { status: 'IN_FLIGHT'; attemptId: string; leaseExpiresAt: number }
+  | { status: 'CONFLICT'; existingPhase: string }
+  | { status: 'RECOVERY_REQUIRED'; attemptId: string | null; sha: string | null }
+  | { status: 'COMPLETED'; receipt: ReleaseReceipt };
+
 export interface CreationRecord extends Record<string, string | number | null> {
   creationId: string;
   gameId: string;
@@ -68,6 +75,8 @@ export class GameRegistry extends DurableObject {
       .toArray();
     if (!releaseColumns.some((column) => column.name === 'attempt_id'))
       ctx.storage.sql.exec('ALTER TABLE trusted_releases ADD COLUMN attempt_id TEXT');
+    if (!releaseColumns.some((column) => column.name === 'lease_expires_at'))
+      ctx.storage.sql.exec('ALTER TABLE trusted_releases ADD COLUMN lease_expires_at INTEGER');
     ctx.storage.sql.exec(
       `CREATE TABLE IF NOT EXISTS mcp_audit (user_id TEXT NOT NULL, action TEXT NOT NULL, outcome TEXT NOT NULL, created_at TEXT NOT NULL)`,
     );
@@ -304,7 +313,7 @@ export class GameRegistry extends DurableObject {
         repo: string;
         template: string;
         repoId: number;
-        phase: 'CREATED' | 'DEPLOYING' | 'DEPLOYED';
+        phase: 'CREATED' | 'DEPLOYING' | 'DEPLOYED' | 'RECOVERY_REQUIRED';
         artifactSha: string | null;
         deploymentId: string | null;
         deployedAt: string | null;
@@ -332,22 +341,91 @@ export class GameRegistry extends DurableObject {
     return { ...row, receipt };
   }
 
-  async beginRelease(gameId: string, ownerId: string, sha: string): Promise<string | null> {
+  async beginRelease(
+    gameId: string,
+    ownerId: string,
+    sha: string,
+  ): Promise<ReleaseAcquisitionResult> {
     const target = await this.getRelease(gameId);
-    if (!target || target.ownerId !== ownerId) return null;
-    const attemptId = crypto.randomUUID();
-    const rows = this.ctx.storage.sql
-      .exec(
-        `INSERT INTO trusted_releases(game_id, phase, artifact_sha, attempt_id)
-      VALUES (?, 'DEPLOYING', ?, ?) ON CONFLICT(game_id) DO UPDATE SET phase = 'DEPLOYING',
-      artifact_sha = excluded.artifact_sha, attempt_id = excluded.attempt_id, deployment_id = NULL, deployed_at = NULL, error = NULL
-      WHERE trusted_releases.phase != 'DEPLOYING' RETURNING game_id`,
-        gameId,
-        sha,
-        attemptId,
+    if (!target || target.ownerId !== ownerId) throw new Error('Release target not allowed');
+    return this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const current = sql
+        .exec<{
+          phase: string;
+          sha: string | null;
+          attemptId: string | null;
+          leaseExpiresAt: number | null;
+          deploymentId: string | null;
+          deployedAt: string | null;
+          now: number;
+        }>(
+          `SELECT phase, artifact_sha AS sha, attempt_id AS attemptId, lease_expires_at AS leaseExpiresAt, deployment_id AS deploymentId, deployed_at AS deployedAt, unixepoch('now') AS now FROM trusted_releases WHERE game_id = ?`,
+          gameId,
+        )
+        .toArray()[0];
+      if (current?.phase === 'RECOVERY_REQUIRED')
+        return { status: 'RECOVERY_REQUIRED', attemptId: current.attemptId, sha: current.sha };
+      if (
+        current?.phase === 'DEPLOYING' &&
+        (current.leaseExpiresAt === null ||
+          current.leaseExpiresAt <= current.now ||
+          !current.attemptId)
+      ) {
+        sql.exec(
+          "UPDATE trusted_releases SET phase = 'RECOVERY_REQUIRED', error = 'Provider reconciliation required' WHERE game_id = ?",
+          gameId,
+        );
+        return { status: 'RECOVERY_REQUIRED', attemptId: current.attemptId, sha: current.sha };
+      }
+      if (
+        current?.phase === 'DEPLOYED' &&
+        current.sha === sha &&
+        current.deploymentId &&
+        current.deployedAt
       )
-      .toArray();
-    return rows.length === 1 ? attemptId : null;
+        return {
+          status: 'COMPLETED',
+          receipt: {
+            sha,
+            deploymentId: current.deploymentId,
+            deployedAt: current.deployedAt,
+            source: 'automatic',
+          },
+        };
+      if (current?.phase === 'DEPLOYING' && current.sha !== sha)
+        return { status: 'CONFLICT', existingPhase: current.phase };
+      if (
+        current?.phase === 'DEPLOYING' &&
+        current.leaseExpiresAt !== null &&
+        current.leaseExpiresAt > current.now &&
+        current.attemptId
+      )
+        return {
+          status: 'IN_FLIGHT',
+          attemptId: current.attemptId,
+          leaseExpiresAt: current.leaseExpiresAt,
+        };
+      const attemptId = crypto.randomUUID();
+      const row = sql
+        .exec<{ leaseExpiresAt: number }>(
+          `INSERT INTO trusted_releases(game_id, phase, artifact_sha, attempt_id, lease_expires_at)
+         VALUES (?, 'DEPLOYING', ?, ?, unixepoch('now') + 300)
+         ON CONFLICT(game_id) DO UPDATE SET phase = 'DEPLOYING', artifact_sha = excluded.artifact_sha,
+         attempt_id = excluded.attempt_id, lease_expires_at = excluded.lease_expires_at,
+         deployment_id = NULL, deployed_at = NULL, error = NULL RETURNING lease_expires_at AS leaseExpiresAt`,
+          gameId,
+          sha,
+          attemptId,
+        )
+        .toArray()[0];
+      if (!row) throw new Error('Release acquisition failed');
+      return {
+        status: 'ACQUIRED',
+        attemptId,
+        leaseExpiresAt: row.leaseExpiresAt,
+      };
+    });
   }
 
   async finishRelease(
@@ -365,8 +443,8 @@ export class GameRegistry extends DurableObject {
       throw new Error('Invalid release receipt');
     const rows = this.ctx.storage.sql
       .exec(
-        `UPDATE trusted_releases SET phase = 'DEPLOYED', deployment_id = ?, deployed_at = ?, error = NULL
-      WHERE game_id = ? AND phase = 'DEPLOYING' AND artifact_sha = ? AND attempt_id = ? RETURNING game_id`,
+        `UPDATE trusted_releases SET phase = 'DEPLOYED', deployment_id = ?, deployed_at = ?, error = NULL, lease_expires_at = NULL, attempt_id = NULL
+      WHERE game_id = ? AND phase = 'DEPLOYING' AND artifact_sha = ? AND attempt_id = ? AND lease_expires_at > unixepoch('now') RETURNING game_id`,
         receipt.deploymentId,
         receipt.deployedAt,
         gameId,
@@ -374,17 +452,20 @@ export class GameRegistry extends DurableObject {
         attemptId,
       )
       .toArray();
-    if (!rows.length) throw new Error('Release state changed');
+    if (!rows.length) throw new Error('STALE_ATTEMPT: Release state changed');
   }
 
   async failRelease(gameId: string, sha: string, attemptId: string): Promise<void> {
-    this.ctx.storage.sql.exec(
-      `UPDATE trusted_releases SET phase = 'CREATED', error = 'Trusted deployment failed'
-      WHERE game_id = ? AND phase = 'DEPLOYING' AND artifact_sha = ? AND attempt_id = ?`,
-      gameId,
-      sha,
-      attemptId,
-    );
+    const rows = this.ctx.storage.sql
+      .exec(
+        `UPDATE trusted_releases SET phase = 'RECOVERY_REQUIRED', error = 'Provider reconciliation required', lease_expires_at = NULL
+      WHERE game_id = ? AND phase = 'DEPLOYING' AND artifact_sha = ? AND attempt_id = ? AND lease_expires_at > unixepoch('now') RETURNING game_id`,
+        gameId,
+        sha,
+        attemptId,
+      )
+      .toArray();
+    if (!rows.length) throw new Error('STALE_ATTEMPT: Release state changed');
   }
 
   async addAudit(

@@ -1,4 +1,5 @@
 import { decodeJwt } from 'jose';
+import type { ReleaseAcquisitionResult } from './game-registry.js';
 import { extractArtifact } from './trusted-artifact.js';
 import { verifyTrustedOidc } from './trusted-oidc.js';
 
@@ -99,14 +100,14 @@ export class DurableReceiptStore {
   }
 }
 export interface ReleaseState extends ReleaseTarget {
-  phase: 'CREATED' | 'DEPLOYING' | 'DEPLOYED';
+  phase: 'CREATED' | 'DEPLOYING' | 'DEPLOYED' | 'RECOVERY_REQUIRED';
   artifactSha: string | null;
   receipt: ReleaseReceipt | null;
   error: string | null;
 }
 export interface ReleaseStore {
   getRelease(gameId: string): Promise<ReleaseState | null>;
-  beginRelease(gameId: string, ownerId: string, sha: string): Promise<string | null>;
+  beginRelease(gameId: string, ownerId: string, sha: string): Promise<ReleaseAcquisitionResult>;
   finishRelease(
     gameId: string,
     sha: string,
@@ -124,12 +125,17 @@ export interface TrustedReleaseProvider {
     sha: string,
   ): Promise<{
     deploymentId: string;
+    versionId: string;
     routeId: string;
     sha: string;
     scriptHash: string;
     deployedAt: string;
   }>;
-  verifyLive(target: ReleaseTarget, sha: string): Promise<boolean>;
+  verifyLive(
+    target: ReleaseTarget,
+    sha: string,
+    evidence: { deploymentId: string; versionId: string; routeId: string },
+  ): Promise<boolean>;
 }
 
 /** Registered independently of the release request. */
@@ -138,6 +144,7 @@ export interface RegisteredTarget {
   workerName: string;
   zoneId: string;
   routePattern: string;
+  routeId?: string;
   bindings: string[];
   /** Exact resource identities supplied by independent platform registration. */
   bindingResources?: RegisteredBinding[];
@@ -259,6 +266,7 @@ export class CloudflareWorkerProvider {
       target.workerName !== r.workerName ||
       target.zoneId !== r.zoneId ||
       target.routePattern !== r.routePattern ||
+      target.routeId !== r.routeId ||
       JSON.stringify(names(target.bindings)) !== JSON.stringify(names(r.bindings))
     )
       return { ok: false, error: 'Registered target mismatch' };
@@ -317,6 +325,100 @@ export class CloudflareWorkerProvider {
         return false;
       const matching = routes.result.filter((route: any) => route?.pattern === r.routePattern);
       return matching.length === 1 && matching[0].script === r.workerName;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Independently verify the active Cloudflare deployment and public source marker. */
+  async verifyCurrentDeployment(evidence: {
+    versionId: string;
+    deploymentId: string;
+    routeId: string;
+    sha: string;
+  }): Promise<boolean> {
+    const r = this.registered;
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const route = /^([a-z][a-z0-9-]{0,46}[a-z0-9])\.progamestore\.online\/\*$/.exec(r.routePattern);
+    if (
+      !this.credential ||
+      !/^[a-f0-9]{32}$/.test(r.accountId) ||
+      !/^[a-f0-9]{32}$/.test(r.zoneId) ||
+      !route ||
+      r.workerName !== `pro${route[1]}` ||
+      !r.routeId ||
+      r.routeId !== evidence.routeId ||
+      !uuid.test(evidence.versionId) ||
+      !uuid.test(evidence.deploymentId) ||
+      evidence.versionId.toLowerCase() === evidence.deploymentId.toLowerCase() ||
+      !/^[a-f0-9]{40}$/.test(evidence.sha)
+    )
+      return false;
+    try {
+      if (!(await this.verifyDeployedTarget())) return false;
+      const headers = { Authorization: `Bearer ${this.credential}` };
+      const base = `https://api.cloudflare.com/client/v4/accounts/${r.accountId}/workers/scripts/${r.workerName}`;
+      const get = async (url: string) => {
+        const response = await this.fetchFn(url, {
+          headers,
+          redirect: 'error',
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!response.ok) throw new Error('Cloudflare verification failed');
+        const body = (await response.json()) as { success?: unknown; result?: unknown };
+        if (body.success !== true) throw new Error('Cloudflare verification failed');
+        return body.result;
+      };
+      const routeResult = (await get(
+        `https://api.cloudflare.com/client/v4/zones/${r.zoneId}/workers/routes/${encodeURIComponent(r.routeId)}`,
+      )) as { id?: unknown; pattern?: unknown; script?: unknown };
+      if (
+        routeResult?.id !== r.routeId ||
+        routeResult.pattern !== r.routePattern ||
+        routeResult.script !== r.workerName
+      )
+        return false;
+      const version = (await get(`${base}/versions/${evidence.versionId}`)) as { id?: unknown };
+      if (version?.id !== evidence.versionId) return false;
+      const deployments = (await get(`${base}/deployments`)) as {
+        deployments?: Array<{
+          id?: unknown;
+          strategy?: unknown;
+          versions?: Array<{ version_id?: unknown; percentage?: unknown }>;
+        }>;
+      };
+      const active = deployments?.deployments?.[0];
+      if (
+        active?.id !== evidence.deploymentId ||
+        active.strategy !== 'percentage' ||
+        !Array.isArray(active.versions) ||
+        active.versions.length !== 1 ||
+        active.versions[0]?.version_id !== evidence.versionId ||
+        active.versions[0]?.percentage !== 100
+      )
+        return false;
+      const marker = await this.fetchFn(
+        `https://${route[1]}.progamestore.online/pgs-build-id.txt`,
+        {
+          headers: { 'Cache-Control': 'no-cache' },
+          redirect: 'error',
+          signal: AbortSignal.timeout(10_000),
+        },
+      );
+      if (!marker.ok || !marker.body) return false;
+      const reader = marker.body.getReader();
+      const bytes: number[] = [];
+      for (;;) {
+        const part = await reader.read();
+        if (part.done) break;
+        if (bytes.length + part.value.length > 41) {
+          await reader.cancel();
+          return false;
+        }
+        bytes.push(...part.value);
+      }
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes));
+      return text === evidence.sha || text === `${evidence.sha}\n`;
     } catch {
       return false;
     }
@@ -419,7 +521,7 @@ export async function trustedRelease(
     oidcToken: string;
   },
   receiptStore: DurableReceiptStore,
-): Promise<ReleaseReceipt> {
+): Promise<ReleaseReceipt | Exclude<ReleaseAcquisitionResult, { status: 'ACQUIRED' }>> {
   const claims = await verifyOidcToken(request.oidcToken, { ...policy, expectedSha: request.sha });
   const current = await store.getRelease(request.gameId);
   if (
@@ -449,8 +551,10 @@ export async function trustedRelease(
   };
   const artifact = await provider.validateArtifact(target, request.sha);
   if (artifact.sha !== request.sha) throw new Error('Artifact SHA mismatch');
-  const attemptId = await store.beginRelease(request.gameId, request.ownerId, request.sha);
-  if (!attemptId) throw new Error('Release already in progress');
+  const acquisition = await store.beginRelease(request.gameId, request.ownerId, request.sha);
+  if (acquisition.status === 'COMPLETED') return acquisition.receipt;
+  if (acquisition.status !== 'ACQUIRED') return acquisition;
+  const attemptId = acquisition.attemptId;
   let receipt: ReleaseReceipt;
   let routeId = '';
   let scriptHash = '';
@@ -462,10 +566,17 @@ export async function trustedRelease(
     if (
       deployed.sha !== request.sha ||
       !deployed.deploymentId ||
+      !deployed.versionId ||
+      deployed.versionId === deployed.deploymentId ||
+      !deployed.routeId ||
       !/^[a-f0-9]{64}$/.test(deployed.scriptHash) ||
       !deployed.deployedAt ||
       !Number.isFinite(Date.parse(deployed.deployedAt)) ||
-      !(await provider.verifyLive(target, request.sha))
+      !(await provider.verifyLive(target, request.sha, {
+        deploymentId: deployed.deploymentId,
+        versionId: deployed.versionId,
+        routeId: deployed.routeId,
+      }))
     )
       throw new Error('Deployment verification failed');
     routeId = deployed.routeId;
@@ -491,6 +602,7 @@ export async function trustedRelease(
     // a trusted recovery process reconciles provider state.
     throw error;
   }
+  await store.finishRelease(request.gameId, request.sha, attemptId, receipt);
   await receiptStore.write({
     deploymentId: receipt.deploymentId,
     workerName: request.workerName,
@@ -499,7 +611,6 @@ export async function trustedRelease(
     timestamp: receipt.deployedAt,
     status: 'success',
   });
-  await store.finishRelease(request.gameId, request.sha, attemptId, receipt);
   return receipt;
 }
 

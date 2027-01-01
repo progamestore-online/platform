@@ -410,7 +410,11 @@ function setup() {
     beginRelease: async (_id, _owner, value) => {
       state.phase = 'DEPLOYING';
       state.artifactSha = value;
-      return '11111111-1111-4111-8111-111111111111';
+      return {
+        status: 'ACQUIRED',
+        attemptId: '11111111-1111-4111-8111-111111111111',
+        leaseExpiresAt: 9999999999,
+      };
     },
     finishRelease: async (_id, _sha, _attempt, receipt) => {
       state.phase = 'DEPLOYED';
@@ -430,11 +434,19 @@ function setup() {
         sha: value,
         scriptHash: 'c'.repeat(64),
         deploymentId: 'deploy-1',
+        versionId: 'version-1',
         routeId: 'route-1',
         deployedAt: '2025-01-01T00:00:00.000Z',
       };
     },
-    verifyLive: async () => true,
+    verifyLive: async (_target, _sha, evidence) => {
+      assert.deepEqual(evidence, {
+        deploymentId: 'deploy-1',
+        versionId: 'version-1',
+        routeId: 'route-1',
+      });
+      return true;
+    },
   };
   return {
     store,
@@ -479,6 +491,54 @@ test('validates target and artifact before deploying; replay returns receipt', a
   );
   assert.equal(x.calls, 1);
 });
+test('concurrent same-SHA releases activate the mock provider once', async () => {
+  const x = setup();
+  let acquired = false;
+  let releaseProvider;
+  const gate = new Promise((resolve) => {
+    releaseProvider = resolve;
+  });
+  const store = {
+    ...x.store,
+    beginRelease: async () => {
+      if (acquired)
+        return { status: 'IN_FLIGHT', attemptId: 'attempt', leaseExpiresAt: 9999999999 };
+      acquired = true;
+      x.state.phase = 'DEPLOYING';
+      return { status: 'ACQUIRED', attemptId: 'attempt', leaseExpiresAt: 9999999999 };
+    },
+  };
+  const provider = {
+    ...x.provider,
+    deploy: async (...args) => {
+      await gate;
+      return x.provider.deploy(...args);
+    },
+  };
+  const first = trustedRelease(store, provider, oidcPolicy, request, receiptStore);
+  const second = trustedRelease(store, provider, oidcPolicy, request, receiptStore);
+  const status = await Promise.race([first, second]);
+  assert.equal(status.status, 'IN_FLIGHT');
+  releaseProvider();
+  await Promise.all([first, second]);
+  assert.equal(x.calls, 1);
+});
+
+test('an unresolved expired lease does not activate before reconciliation', async () => {
+  const x = setup();
+  const store = {
+    ...x.store,
+    beginRelease: async () => ({
+      status: 'RECOVERY_REQUIRED',
+      attemptId: 'old-attempt',
+      sha,
+    }),
+  };
+  const result = await trustedRelease(store, x.provider, oidcPolicy, request, receiptStore);
+  assert.equal(result.status, 'RECOVERY_REQUIRED');
+  assert.equal(x.calls, 0);
+});
+
 test('records a safe failure and keeps an uncertain attempt locked', async () => {
   const x = setup();
   await assert.rejects(
@@ -537,6 +597,7 @@ test('OIDC gate stores a verified receipt and rejects a wrong audience before pr
 
 test('trustedRelease rejects after deploy if finishRelease throws', async () => {
   const x = setup();
+  receiptEntries.clear();
   const store = {
     ...x.store,
     finishRelease: async () => {
@@ -549,6 +610,7 @@ test('trustedRelease rejects after deploy if finishRelease throws', async () => 
   );
   assert.equal(x.calls, 1);
   assert.equal(x.state.phase, 'DEPLOYING');
+  assert.equal(receiptEntries.has('receipt:deploy-1'), false);
 });
 
 test('writes a durable success receipt', async () => {
@@ -600,4 +662,94 @@ test('publisher is disabled by default and remains unavailable without trusted r
     assert.equal(response.status, 503);
     assert.match((await response.json()).error, flag === 'true' ? /not configured/ : /disabled/);
   }
+});
+
+test('active deployment verification requires exact Cloudflare evidence and public marker', async () => {
+  const versionId = '11111111-1111-4111-8111-111111111111';
+  const deploymentId = '22222222-2222-4222-8222-222222222222';
+  const routeId = '33333333333333333333333333333333';
+  const target = { ...cfTarget, zoneId: '44444444444444444444444444444444', routeId };
+  const expected = { versionId, deploymentId, routeId, sha: 'a'.repeat(40) };
+  for (const bad of [null, 'route', 'version', 'deployment', 'percentage', 'marker', 'offline']) {
+    const fetcher = async (url, init) => {
+      const path = String(url);
+      if (path.startsWith('https://my-game.progamestore.online/')) {
+        assert.equal(init.headers.Authorization, undefined);
+        if (bad === 'offline') throw new Error('offline');
+        return new Response(bad === 'marker' ? 'wrong' : `${expected.sha}\n`);
+      }
+      assert.equal(init.headers.Authorization, 'Bearer token');
+      if (path.endsWith('/settings'))
+        return Response.json({ success: true, result: { bindings: [] } });
+      if (path.endsWith('/workers/routes'))
+        return Response.json({
+          success: true,
+          result: [{ id: routeId, pattern: target.routePattern, script: target.workerName }],
+        });
+      if (path.endsWith(`/workers/routes/${routeId}`))
+        return Response.json({
+          success: true,
+          result: {
+            id: routeId,
+            pattern: target.routePattern,
+            script: bad === 'route' ? 'other' : target.workerName,
+          },
+        });
+      if (path.endsWith(`/versions/${versionId}`))
+        return Response.json({
+          success: true,
+          result: { id: bad === 'version' ? deploymentId : versionId },
+        });
+      if (path.endsWith('/deployments'))
+        return Response.json({
+          success: true,
+          result: {
+            deployments: [
+              {
+                id: bad === 'deployment' ? versionId : deploymentId,
+                strategy: 'percentage',
+                versions: [{ version_id: versionId, percentage: bad === 'percentage' ? 50 : 100 }],
+              },
+            ],
+          },
+        });
+      throw new Error('unexpected request');
+    };
+    const provider = new CloudflareWorkerProvider('token', target, fetcher);
+    assert.equal(await provider.verifyCurrentDeployment(expected), bad === null, String(bad));
+  }
+  const provider = new CloudflareWorkerProvider('token', target, async () => {
+    throw new Error('unexpected');
+  });
+  assert.equal(await provider.verifyCurrentDeployment({ ...expected, routeId: 'wrong' }), false);
+  assert.equal(
+    await provider.verifyCurrentDeployment({ ...expected, deploymentId: versionId }),
+    false,
+  );
+});
+
+test('release rejects equal version and deployment IDs before issuing a success receipt', async () => {
+  const x = setup();
+  receiptEntries.clear();
+  await assert.rejects(
+    trustedRelease(
+      x.store,
+      {
+        ...x.provider,
+        deploy: async (_target, value) => ({
+          sha: value,
+          scriptHash: 'c'.repeat(64),
+          deploymentId: 'same',
+          versionId: 'same',
+          routeId: 'route-1',
+          deployedAt: '2025-01-01T00:00:00.000Z',
+        }),
+      },
+      oidcPolicy,
+      request,
+      receiptStore,
+    ),
+    /Deployment verification failed/,
+  );
+  assert.equal(receiptEntries.has('receipt:same'), false);
 });

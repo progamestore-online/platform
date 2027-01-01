@@ -29,7 +29,23 @@ function registry() {
   const alarms = [];
   return {
     store: new GameRegistry(
-      { storage: { sql: eager, setAlarm: async (when) => alarms.push(when) } },
+      {
+        storage: {
+          sql: eager,
+          setAlarm: async (when) => alarms.push(when),
+          transactionSync: (fn) => {
+            db.exec('BEGIN');
+            try {
+              const result = fn();
+              db.exec('COMMIT');
+              return result;
+            } catch (error) {
+              db.exec('ROLLBACK');
+              throw error;
+            }
+          },
+        },
+      },
       {},
     ),
     db,
@@ -355,22 +371,25 @@ test('release checkpoints persist and publish requires a matching receipt', asyn
   ).run();
   const sha = 'a'.repeat(40);
   assert.equal((await store.getRelease('new-game')).phase, 'CREATED');
-  const attempts = await Promise.all([
-    store.beginRelease('new-game', 'owner', sha),
-    store.beginRelease('new-game', 'owner', sha),
-  ]);
-  assert.equal(attempts.filter(Boolean).length, 1);
-  const first = attempts.find(Boolean);
+  let activations = 0;
+  const attemptRelease = async () => {
+    const result = await store.beginRelease('new-game', 'owner', sha);
+    if (result.status === 'ACQUIRED') activations++;
+    return result;
+  };
+  const attempts = await Promise.all([attemptRelease(), attemptRelease()]);
+  assert.equal(activations, 1);
+  assert.equal(attempts.filter((a) => a.status === 'ACQUIRED').length, 1);
+  assert.equal(attempts.filter((a) => a.status === 'IN_FLIGHT').length, 1);
+  const first = attempts.find((a) => a.status === 'ACQUIRED').attemptId;
+  assert.equal(attempts.find((a) => a.status === 'IN_FLIGHT').attemptId, first);
   assert.equal((await store.getRelease('new-game')).phase, 'DEPLOYING');
-  await store.failRelease('new-game', sha, 'wrong-attempt');
+  assert.equal((await store.beginRelease('new-game', 'owner', 'b'.repeat(40))).status, 'CONFLICT');
+  assert.equal((await store.getRelease('new-game')).artifactSha, sha);
+  await assert.rejects(store.failRelease('new-game', sha, 'wrong-attempt'), /STALE_ATTEMPT/);
   assert.equal((await store.getRelease('new-game')).phase, 'DEPLOYING');
-  await store.failRelease('new-game', sha, first);
-  assert.equal((await store.getRelease('new-game')).error, 'Trusted deployment failed');
-  const second = await store.beginRelease('new-game', 'owner', sha);
-  assert.ok(second);
-  assert.notEqual(second, first);
   await assert.rejects(
-    store.finishRelease('new-game', sha, first, {
+    store.finishRelease('new-game', sha, 'wrong-attempt', {
       sha,
       deploymentId: 'd1',
       deployedAt: '2026-01-01T00:00:00Z',
@@ -378,7 +397,7 @@ test('release checkpoints persist and publish requires a matching receipt', asyn
     }),
     /state changed/,
   );
-  await store.finishRelease('new-game', sha, second, {
+  await store.finishRelease('new-game', sha, first, {
     sha,
     deploymentId: 'd1',
     deployedAt: '2026-01-01T00:00:00Z',
@@ -387,4 +406,73 @@ test('release checkpoints persist and publish requires a matching receipt', asyn
   assert.equal((await store.getRelease('new-game')).phase, 'DEPLOYED');
   await assert.rejects(store.publishGame('new-game', 'owner', 'b'.repeat(40)));
   await store.publishGame('new-game', 'owner', sha);
+  const replay = await store.beginRelease('new-game', 'owner', sha);
+  assert.equal(replay.status, 'COMPLETED');
+  assert.equal(replay.receipt.deploymentId, 'd1');
+});
+
+test('expired release attempts cannot finish or fail and remain locked for reconciliation', async () => {
+  const { store, db } = registry();
+  const record = await store.reserveCreation(input);
+  await store.updateCreation(record.creationId, {
+    state: 'complete',
+    reserveStep: 'done',
+    repoStep: 'done',
+    scaffoldStep: 'done',
+    ownerStep: 'done',
+    repoId: 123,
+    error: null,
+  });
+  db.prepare(
+    "INSERT INTO games(id, name, repo, owner_id, state) VALUES ('new-game', 'New', 'progamestore-online/new-game', 'owner', 'ready')",
+  ).run();
+  const sha = 'a'.repeat(40);
+  const attempt = (await store.beginRelease('new-game', 'owner', sha)).attemptId;
+  db.prepare(
+    "UPDATE trusted_releases SET lease_expires_at = unixepoch('now') - 1 WHERE game_id = ?",
+  ).run('new-game');
+  const receipt = {
+    sha,
+    deploymentId: 'd1',
+    deployedAt: '2026-01-01T00:00:00Z',
+    source: 'automatic',
+  };
+  await assert.rejects(store.finishRelease('new-game', sha, attempt, receipt), /STALE_ATTEMPT/);
+  await assert.rejects(store.failRelease('new-game', sha, attempt), /STALE_ATTEMPT/);
+  const recovered = await store.beginRelease('new-game', 'owner', sha);
+  assert.equal(recovered.status, 'RECOVERY_REQUIRED');
+  assert.equal(recovered.attemptId, attempt);
+  assert.equal(recovered.sha, sha);
+  assert.equal((await store.getRelease('new-game')).phase, 'RECOVERY_REQUIRED');
+  assert.equal(
+    (await store.beginRelease('new-game', 'owner', 'b'.repeat(40))).status,
+    'RECOVERY_REQUIRED',
+  );
+  await assert.rejects(store.finishRelease('new-game', sha, attempt, receipt), /STALE_ATTEMPT/);
+  assert.equal((await store.getRelease('new-game')).receipt, null);
+});
+
+test('a failed attempt requires reconciliation before any retry', async () => {
+  const { store, db } = registry();
+  const record = await store.reserveCreation(input);
+  await store.updateCreation(record.creationId, {
+    state: 'complete',
+    reserveStep: 'done',
+    repoStep: 'done',
+    scaffoldStep: 'done',
+    ownerStep: 'done',
+    repoId: 123,
+    error: null,
+  });
+  db.prepare(
+    "INSERT INTO games(id, name, repo, owner_id, state) VALUES ('new-game', 'New', 'progamestore-online/new-game', 'owner', 'ready')",
+  ).run();
+  const sha = 'a'.repeat(40);
+  const attempt = await store.beginRelease('new-game', 'owner', sha);
+  await store.failRelease('new-game', sha, attempt.attemptId);
+  assert.deepEqual(await store.beginRelease('new-game', 'owner', 'b'.repeat(40)), {
+    status: 'RECOVERY_REQUIRED',
+    attemptId: attempt.attemptId,
+    sha,
+  });
 });
