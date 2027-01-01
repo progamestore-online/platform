@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { publicCommunityUrl } from '../../../workers/mcp/src/community-route.js';
 import {
   communityPostUrl,
   getCreatorPosts,
@@ -69,6 +70,7 @@ describe('communityPostUrl', () => {
   };
   it('accepts exact routes for the two supported sources', () => {
     expect(communityPostUrl(canvas)).toBe(canvas.url);
+    expect(publicCommunityUrl('canvas-club', id, `/?drawing=${id}`)).toBe(communityPostUrl(canvas));
     const influenca = {
       game: 'influenca',
       sourceId: id,

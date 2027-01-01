@@ -4,11 +4,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
 
-for (const width of [320, 390]) {
-  test(`community cards link only to exact supported posts at ${width}px`, async (t) => {
+for (const [width, height] of [
+  [320, 568],
+  [390, 844],
+]) {
+  test(`community cards link only to exact supported posts at ${width}x${height}`, async (t) => {
     const browser = await chromium.launch({ headless: true });
     t.after(() => browser.close());
-    const page = await browser.newPage({ viewport: { width, height: 800 } });
+    const page = await browser.newPage({ viewport: { width, height } });
     const id = '9f1319c1-ee3b-4487-81cb-a726dab77f22';
     await page.route('https://mcp.progamestore.online/v1/community/posts*', (route) =>
       route.fulfill({
