@@ -1796,3 +1796,254 @@ test('staging version intent refuses prior latest drift, foreign registration, m
     null,
   );
 });
+
+const { MultipartAssetAttestationLedger, R2ImmutableAssetStore } = await import(
+  '../src/multipart-asset-attestation.ts'
+);
+function assetAttestationLedger(a) {
+  const db = a.db;
+  return new MultipartAssetAttestationLedger({
+    sql: {
+      exec(q, ...args) {
+        const rows = db.prepare(q).all(...args);
+        return { toArray: () => rows };
+      },
+    },
+    transactionSync(fn) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const value = fn();
+        db.exec('COMMIT');
+        return value;
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+    },
+  });
+}
+function immutableAssets() {
+  const objects = new Map();
+  let writes = 0,
+    reads = 0,
+    maxBytes = 0;
+  const bucket = {
+    async put(key, v, o) {
+      assert.equal(o.onlyIf.get('If-None-Match'), '*');
+      assert.equal(o.sha256, hash(v));
+      assert.equal(o.httpMetadata.contentType, 'application/octet-stream');
+      if (objects.has(key)) return null;
+      objects.set(key, new Uint8Array(v));
+      writes++;
+      maxBytes = Math.max(maxBytes, v.length);
+      return { key };
+    },
+    async get(key) {
+      reads++;
+      const v = objects.get(key);
+      if (!v) return null;
+      return { key, size: v.length, body: new Blob([v]).stream() };
+    },
+  };
+  return {
+    objects,
+    store: new R2ImmutableAssetStore(bucket),
+    get writes() {
+      return writes;
+    },
+    get reads() {
+      return reads;
+    },
+    get maxBytes() {
+      return maxBytes;
+    },
+  };
+}
+async function attestFixture(f, s, a, l, r) {
+  const retained = { mode: 'none' },
+    approved = await multipartRetainedPolicyDigest(retained),
+    guard = async () => {};
+  let batches = 0,
+    maxReads = 0;
+  for (;;) {
+    const before = r.reads;
+    const result = await l.attestNext(a.identity, input(f, s), retained, approved, r.store, guard);
+    maxReads = Math.max(maxReads, r.reads - before);
+    batches++;
+    assert.equal(result.ordinal, batches);
+    if (result.status === 'BATCHES_VERIFIED') break;
+    assert.ok(batches <= 2304);
+  }
+  const receipt = await l.seal(a.identity, input(f, s), retained, approved, r.store, guard);
+  assert.equal(receipt.batchCount, batches);
+  return { receipt, maxReads };
+}
+test('private staged CAS independently checks every 52MiB synthetic asset in bounded batches; seal is not provider proof or release', async () => {
+  const f = fixture({ large: true }),
+    s = storage(),
+    a = stageLedgerFixture(f, s);
+  await finishStaging(f, s, a);
+  const l = assetAttestationLedger(a),
+    r = immutableAssets();
+  const { receipt, maxReads } = await attestFixture(f, s, a, l, r);
+  assert.equal(receipt.format, 'pgs-multipart-staged-attestation-v1');
+  assert.equal(receipt.assetCount, 21);
+  assert.ok(receipt.totalBytes > 52 * MiB);
+  assert.ok(maxReads <= 32);
+  assert.ok(r.maxBytes <= 5 * MiB);
+  const files = f.index.parts.flatMap((p) => p.files).filter((f) => f.path.startsWith('assets/'));
+  for (const file of files) {
+    const out = await l.readVerifiedAsset(
+      a.identity,
+      receipt.manifestSha256,
+      file.path,
+      r.store,
+      async (selector) =>
+        assert.deepEqual(selector, {
+          gameId: a.identity.gameId,
+          ownerId: a.identity.ownerId,
+          repoId: a.identity.repoId,
+          sourceSha: a.identity.sourceSha,
+          attemptId: a.identity.attemptId,
+          manifestSha256: receipt.manifestSha256,
+          assetPath: file.path,
+        }),
+    );
+    assert.equal(out.sha256, file.sha256);
+    assert.equal(hash(out.body), file.sha256);
+    assert.equal(out.body.length, file.size);
+    assert.equal(out.contentType, multipartContentType(file.path));
+  }
+  assert.equal(
+    a.db.prepare('SELECT phase,pending_evidence FROM trusted_releases').get().phase,
+    'DEPLOYING',
+  );
+  assert.equal(
+    a.db.prepare('SELECT pending_evidence FROM trusted_releases').get().pending_evidence,
+    null,
+  );
+  const readsBefore = r.reads;
+  await assert.rejects(
+    l.readVerifiedAsset(a.identity, receipt.manifestSha256, files[0].path, r.store, async () => {
+      throw new Error('selector denied');
+    }),
+    /selector denied/,
+  );
+  await assert.rejects(
+    l.readVerifiedAsset(
+      a.identity,
+      receipt.manifestSha256,
+      'assets/../../foreign.bin',
+      r.store,
+      async () => {},
+    ),
+  );
+  assert.equal(r.reads, readsBefore);
+  const manifestObject = [...r.objects.keys()].find((k) => k.includes('/manifest/'));
+  r.objects.get(manifestObject)[0] ^= 1;
+  await assert.rejects(
+    l.readVerifiedAsset(a.identity, receipt.manifestSha256, files[0].path, r.store, async () => {}),
+    /manifest readback mismatch/,
+  );
+  r.objects.get(manifestObject)[0] ^= 1;
+  const objectKey = [...r.objects.keys()].find((k) => k.endsWith(files[0].sha256));
+  r.objects.get(objectKey)[0] ^= 1;
+  await assert.rejects(
+    l.readVerifiedAsset(a.identity, receipt.manifestSha256, files[0].path, r.store, async () => {}),
+    /bytes mismatch/,
+  );
+  await assert.rejects(
+    l.readVerifiedAsset(
+      a.identity,
+      receipt.manifestSha256,
+      'assets/no-such.bin',
+      r.store,
+      async () => {},
+    ),
+    /absent/,
+  );
+});
+test('2304-file stage attestation uses only bounded per-batch reads and deduplicates identical verified content', async () => {
+  const f = fixture({ manyFiles: true }),
+    s = storage(),
+    a = stageLedgerFixture(f, s);
+  await finishStaging(f, s, a);
+  const l = assetAttestationLedger(a),
+    r = immutableAssets();
+  const { receipt, maxReads } = await attestFixture(f, s, a, l, r);
+  assert.equal(receipt.assetCount, 2303);
+  assert.ok(receipt.batchCount > 70);
+  assert.ok(maxReads <= 32);
+  assert.ok(r.writes < receipt.assetCount);
+  assert.equal(
+    a.db.prepare('SELECT count(*) AS n FROM multipart_asset_attestation_batches').get().n,
+    receipt.batchCount,
+  );
+});
+test('attestation refuses missing retained inventory, early seal, stale/foreign fence, tampered object and incomplete CAS; exact crash replay only', async () => {
+  const f = fixture(),
+    s = storage(),
+    a = stageLedgerFixture(f, s);
+  const l = assetAttestationLedger(a),
+    r = immutableAssets(),
+    guard = async () => {},
+    retained = { mode: 'none' },
+    approved = await multipartRetainedPolicyDigest(retained);
+  await assert.rejects(
+    l.attestNext(a.identity, input(f, s), retained, approved, r.store, guard),
+    /fence/,
+  );
+  await finishStaging(f, s, a);
+  for (const value of [
+    undefined,
+    { mode: 'required', files: [] },
+    { mode: 'required', files: [{ path: 'assets/missing.mp3', size: 1, sha256: 'a'.repeat(64) }] },
+  ])
+    await assert.rejects(l.attestNext(a.identity, input(f, s), value, approved, r.store, guard));
+  assert.equal(r.writes, 0);
+  await assert.rejects(
+    l.seal(a.identity, input(f, s), retained, approved, r.store, guard),
+    /incomplete/,
+  );
+  let calls = 0;
+  await assert.rejects(
+    l.attestNext(a.identity, input(f, s), retained, approved, r.store, async () => {
+      if (++calls === 2) throw new Error('lost fence after write');
+    }),
+    /lost fence/,
+  );
+  const writes = r.writes;
+  assert.ok(writes > 0);
+  assert.equal(
+    a.db.prepare('SELECT count(*) AS n FROM multipart_asset_attestation_batches').get().n,
+    0,
+  );
+  const key = [...r.objects.keys()][0];
+  r.objects.get(key)[0] ^= 1;
+  await assert.rejects(
+    l.attestNext(a.identity, input(f, s), retained, approved, r.store, guard),
+    /bytes mismatch/,
+  );
+  r.objects.get(key)[0] ^= 1;
+  assert.equal(
+    (await l.attestNext(a.identity, input(f, s), retained, approved, r.store, guard)).ordinal,
+    1,
+  );
+  assert.equal(r.writes, writes);
+  await assert.rejects(
+    l.attestNext(
+      { ...a.identity, ownerId: 'foreign' },
+      input(f, s),
+      retained,
+      approved,
+      r.store,
+      guard,
+    ),
+    /fence/,
+  );
+  a.db.exec("UPDATE trusted_releases SET lease_expires_at=unixepoch('now')-1");
+  await assert.rejects(
+    l.attestNext(a.identity, input(f, s), retained, approved, r.store, guard),
+    /fence/,
+  );
+});
