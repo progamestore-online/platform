@@ -753,3 +753,94 @@ test('release rejects equal version and deployment IDs before issuing a success 
   );
   assert.equal(receiptEntries.has('receipt:same'), false);
 });
+
+test('service entrypoint and asset routing must match independently registered values', async () => {
+  const target = {
+    ...cfTarget,
+    bindings: ['COMMUNITY', 'ASSETS'],
+    bindingResources: [
+      {
+        name: 'COMMUNITY',
+        type: 'service',
+        service: 'progamestore-mcp',
+        environment: 'production',
+        entrypoint: 'InfluencaCommunity',
+      },
+      { name: 'ASSETS', type: 'assets' },
+    ],
+    assetConfig: {
+      html_handling: 'auto-trailing-slash',
+      not_found_handling: 'single-page-application',
+      run_worker_first: true,
+    },
+  };
+  const provider = new CloudflareWorkerProvider('token', target, async () => {
+    throw Error('unexpected fetch');
+  });
+  assert.equal((await provider.verifyTarget(target)).ok, true);
+  assert.equal(
+    (
+      await provider.verifyTarget({
+        ...target,
+        bindingResources: [
+          { ...target.bindingResources[0], entrypoint: 'Other' },
+          target.bindingResources[1],
+        ],
+      })
+    ).ok,
+    false,
+  );
+  assert.equal(
+    (
+      await provider.verifyTarget({
+        ...target,
+        assetConfig: { ...target.assetConfig, run_worker_first: false },
+      })
+    ).ok,
+    false,
+  );
+});
+
+test('registered metadata contains asset token, routing and exact service entrypoint', async () => {
+  const target = {
+    ...cfTarget,
+    bindings: ['COMMUNITY', 'ASSETS'],
+    bindingResources: [
+      {
+        name: 'COMMUNITY',
+        type: 'service',
+        service: 'progamestore-mcp',
+        environment: 'production',
+        entrypoint: 'InfluencaCommunity',
+      },
+      { name: 'ASSETS', type: 'assets' },
+    ],
+    mainModule: 'main.js',
+    compatibilityDate: '2025-01-01',
+    compatibilityFlags: [],
+    assetConfig: {
+      html_handling: 'auto-trailing-slash',
+      not_found_handling: 'single-page-application',
+      run_worker_first: ['/api/*', '!/api/docs/*'],
+    },
+  };
+  const provider = new CloudflareWorkerProvider('token', target, async () => {
+    throw Error('unexpected fetch');
+  });
+  const metadata = await provider.createAssetMetadata(target, 'COMPLETION_TOKEN');
+  assert.deepEqual(metadata.assets, { jwt: 'COMPLETION_TOKEN', config: target.assetConfig });
+  assert.deepEqual(metadata.bindings, target.bindingResources);
+  assert.equal(metadata.main_module, 'main.js');
+  await assert.rejects(
+    provider.createAssetMetadata({ ...target, mainModule: 'other.js' }, 'COMPLETION_TOKEN'),
+  );
+  await assert.rejects(provider.createAssetMetadata(target, ''));
+  const invalid = {
+    ...target,
+    assetConfig: { ...target.assetConfig, run_worker_first: ['!/private/*'] },
+  };
+  const invalidProvider = new CloudflareWorkerProvider('token', invalid, async () => {
+    throw Error('unexpected fetch');
+  });
+  await assert.rejects(invalidProvider.createAssetMetadata(invalid, 'COMPLETE'));
+});

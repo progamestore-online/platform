@@ -1,4 +1,5 @@
 import { decodeJwt } from 'jose';
+import { createAssetVersionMetadata } from './cloudflare-version-metadata.js';
 import type { ReleaseAcquisitionResult } from './game-registry.js';
 import { extractArtifact } from './trusted-artifact.js';
 import { verifyTrustedOidc } from './trusted-oidc.js';
@@ -148,12 +149,21 @@ export interface RegisteredTarget {
   bindings: string[];
   /** Exact resource identities supplied by independent platform registration. */
   bindingResources?: RegisteredBinding[];
+  mainModule?: string;
+  compatibilityDate?: string;
+  compatibilityFlags?: string[];
+  assetConfig?: {
+    html_handling: 'auto-trailing-slash' | 'force-trailing-slash' | 'drop-trailing-slash' | 'none';
+    not_found_handling: 'none' | '404-page' | 'single-page-application';
+    run_worker_first: boolean | string[];
+  };
 }
 
 export type RegisteredBinding =
   | { name: string; type: 'kv_namespace'; namespace_id: string }
   | { name: string; type: 'durable_object_namespace'; class_name: string; script_name: string }
-  | { name: string; type: 'service'; service: string; environment: string };
+  | { name: string; type: 'service'; service: string; environment: string; entrypoint?: string }
+  | { name: string; type: 'assets' };
 
 /** A comparison only: Cloudflare does not document the ETag as a bundle SHA-256 proof. */
 export async function inspectVersionHash(
@@ -220,12 +230,28 @@ function canonicalBindings(bindings: RegisteredBinding[]): string | null {
         identity = [binding.name, binding.type, binding.class_name, binding.script_name];
         break;
       case 'service':
-        identity = [binding.name, binding.type, binding.service, binding.environment];
+        identity = [
+          binding.name,
+          binding.type,
+          binding.service,
+          binding.environment,
+          binding.entrypoint ?? '',
+        ];
+        if (binding.entrypoint !== undefined && !binding.entrypoint) return null;
+        break;
+      case 'assets':
+        identity = [binding.name, binding.type];
         break;
       default:
         return null;
     }
-    if (identity.some((value) => typeof value !== 'string' || !value)) return null;
+    if (
+      identity.some(
+        (value, i) =>
+          typeof value !== 'string' || (!value && !(binding.type === 'service' && i === 4)),
+      )
+    )
+      return null;
     result.push(JSON.stringify(identity));
   }
   if (new Set(bindings.map((binding) => binding.name)).size !== bindings.length) return null;
@@ -246,7 +272,18 @@ export class CloudflareWorkerProvider {
     this.registered = {
       ...registered,
       bindings: [...registered.bindings],
+      compatibilityFlags: registered.compatibilityFlags
+        ? [...registered.compatibilityFlags]
+        : undefined,
       bindingResources: registered.bindingResources?.map((binding) => ({ ...binding })),
+      assetConfig: registered.assetConfig
+        ? {
+            ...registered.assetConfig,
+            run_worker_first: Array.isArray(registered.assetConfig.run_worker_first)
+              ? [...registered.assetConfig.run_worker_first]
+              : registered.assetConfig.run_worker_first,
+          }
+        : undefined,
     };
     this.fetchFn = fetchFn;
   }
@@ -270,6 +307,15 @@ export class CloudflareWorkerProvider {
       JSON.stringify(names(target.bindings)) !== JSON.stringify(names(r.bindings))
     )
       return { ok: false, error: 'Registered target mismatch' };
+    if (
+      r.mainModule !== target.mainModule ||
+      r.compatibilityDate !== target.compatibilityDate ||
+      JSON.stringify(r.compatibilityFlags ?? null) !==
+        JSON.stringify(target.compatibilityFlags ?? null)
+    )
+      return { ok: false, error: 'Registered version identity mismatch' };
+    if (JSON.stringify(r.assetConfig ?? null) !== JSON.stringify(target.assetConfig ?? null))
+      return { ok: false, error: 'Registered asset routing mismatch' };
     const registeredResources = canonicalBindings(r.bindingResources ?? []);
     const requestedResources = canonicalBindings(target.bindingResources ?? []);
     if (
@@ -280,6 +326,30 @@ export class CloudflareWorkerProvider {
     )
       return { ok: false, error: 'Registered binding identities unavailable or mismatched' };
     return { ok: true };
+  }
+
+  /** Construct version metadata from registered values only; does not invoke Cloudflare. */
+  async createAssetMetadata(target: RegisteredTarget, completionJwt: string) {
+    if (!(await this.verifyTarget(target)).ok) throw new Error('Registered target mismatch');
+    const r = this.registered;
+    if (
+      !r.mainModule ||
+      !r.compatibilityDate ||
+      !r.compatibilityFlags ||
+      !r.bindingResources ||
+      !r.assetConfig
+    )
+      throw new Error('Registered version identity unavailable');
+    return createAssetVersionMetadata(
+      {
+        mainModule: r.mainModule,
+        compatibilityDate: r.compatibilityDate,
+        compatibilityFlags: r.compatibilityFlags,
+        bindings: r.bindingResources,
+        assetConfig: r.assetConfig,
+      },
+      completionJwt,
+    );
   }
 
   /** Read current script settings and route association before any upload. */
