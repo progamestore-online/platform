@@ -27,6 +27,7 @@ const influencaGame = 'influenca';
 export const communityPath = '/v1/community/posts';
 export type ShareInput = z.infer<typeof postInput>;
 export type CommunityPost = Omit<ShareInput, 'path' | 'previewPath'> & {
+  schemaVersion: 1;
   id: number;
   game: string;
   gameName: string;
@@ -37,7 +38,12 @@ export type CommunityPost = Omit<ShareInput, 'path' | 'previewPath'> & {
 
 export interface CommunityStorage {
   get(game: string, sourceId: string): Promise<CommunityPost | null>;
-  list(filter: { game?: string; topic?: string; before?: number }): Promise<{
+  list(filter: {
+    game?: string;
+    topic?: string;
+    before?: number;
+    excludeSourceId?: string;
+  }): Promise<{
     posts: CommunityPost[];
     next: number | null;
   }>;
@@ -144,6 +150,14 @@ export async function handleCommunity(request: Request, options: CommunityOption
   const game = url.searchParams.get('game') ?? undefined;
   if (request.method === 'GET') {
     const id = url.searchParams.get('id');
+    const audience = url.searchParams.get('audience');
+    if (audience !== null && audience !== 'child')
+      return response({ error: 'Invalid audience' }, 400, true);
+    // No trusted record-specific child approval and withdrawal authority is wired yet.
+    if (audience === 'child')
+      return id !== null
+        ? response({ error: 'Post unavailable' }, 404, true)
+        : response({ posts: [], next: null }, 200, true);
     if (id !== null) {
       if (!game || !slug.test(game) || !sourceId.test(id))
         return response({ error: 'Post unavailable' }, 404, true);
@@ -157,16 +171,26 @@ export async function handleCommunity(request: Request, options: CommunityOption
       }
     }
     const topic = url.searchParams.get('topic') ?? undefined;
+    const relatedTo = url.searchParams.get('relatedTo');
     const cursor = url.searchParams.get('before');
     const before = cursor ? Number(cursor) : undefined;
     if (
       (game !== undefined && !slug.test(game)) ||
       (topic !== undefined && !slug.test(topic)) ||
+      (relatedTo !== null && (!game || !sourceId.test(relatedTo))) ||
       (cursor !== null && (!before || !Number.isSafeInteger(before) || before < 1))
     )
       return response({ error: 'Invalid feed filter' }, 400, true);
     try {
-      return response(await options.storage.list({ game, topic, before }), 200, true);
+      if (relatedTo !== null && game && !(await options.storage.get(game, relatedTo)))
+        return response({ error: 'Post unavailable' }, 404, true);
+      const filter = {
+        game,
+        topic,
+        before,
+        ...(relatedTo === null ? {} : { excludeSourceId: relatedTo }),
+      };
+      return response(await options.storage.list(filter), 200, true);
     } catch {
       return response({ error: 'Feed unavailable' }, 503, true);
     }

@@ -22,6 +22,7 @@ const columns =
 function publicPost(entry: Entry): CommunityPost {
   const origin = `https://${entry.game}.progamestore.online`;
   return {
+    schemaVersion: 1,
     id: entry.id,
     game: entry.game,
     gameName: entry.gameName,
@@ -49,7 +50,17 @@ export class CommunityFeed extends DurableObject implements CommunityStorage {
     CREATE INDEX IF NOT EXISTS community_topic ON community_posts (removed, topic, id);`);
   }
 
-  async list({ game, topic, before }: { game?: string; topic?: string; before?: number }) {
+  async list({
+    game,
+    topic,
+    before,
+    excludeSourceId,
+  }: {
+    game?: string;
+    topic?: string;
+    before?: number;
+    excludeSourceId?: string;
+  }) {
     const filters = ['removed = 0'];
     const args: (string | number)[] = [];
     if (game) {
@@ -59,6 +70,10 @@ export class CommunityFeed extends DurableObject implements CommunityStorage {
     if (topic) {
       filters.push('topic = ?');
       args.push(topic);
+    }
+    if (excludeSourceId) {
+      filters.push('source_id != ?');
+      args.push(excludeSourceId);
     }
     if (before !== undefined) {
       filters.push('id < ?');

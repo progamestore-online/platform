@@ -4,6 +4,12 @@ No shared Meme Garden publication or public detail API is available yet. The
 existing Community API is a general text feed; its bearer writer must not be
 shipped in a browser. The generic Meme Garden POST path is blocked in source.
 
+Community readers requesting `audience=child` receive an empty feed and an
+unavailable detail response until a trusted record-specific approval and
+withdrawal source is wired. The normal public feed is not a child suitability
+signal. Child-mode clients must explicitly request this mode and must not fall
+back to the normal public feed when it is empty or unavailable.
+
 The SDK contains a prototype `MemeRecipe` and `resolveMemeRecipe` validator.
 The validator takes a trusted manifest supplied by its caller, resolves captions
 from it, and rejects unknown fields and identifiers. The only manifest used in

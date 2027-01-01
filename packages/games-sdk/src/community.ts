@@ -1,6 +1,8 @@
 const endpoint = 'https://mcp.progamestore.online/v1/community/posts';
 
 export interface CommunityPost {
+  /** Public representation version; absent when reading an older server. */
+  schemaVersion?: 1;
   id: number;
   game: string;
   gameName: string;
@@ -16,6 +18,9 @@ export interface CommunityPost {
 export interface CommunityFilter {
   game?: string;
   topic?: string;
+  /** Child readers must request this mode; it is empty until trusted approval is available. */
+  audience?: 'child';
+  relatedTo?: string;
 }
 export interface CommunityPage {
   posts: CommunityPost[];
@@ -27,10 +32,12 @@ export async function getCommunityPost(
   game: string,
   sourceId: string,
   signal?: AbortSignal,
+  audience?: 'child',
 ): Promise<CommunityPost | null> {
   const url = new URL(endpoint);
   url.searchParams.set('game', game);
   url.searchParams.set('id', sourceId);
+  if (audience) url.searchParams.set('audience', audience);
   const response = await fetch(url, { signal: signal ?? null, credentials: 'omit' });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error('Community post unavailable');
@@ -82,6 +89,8 @@ export async function listCommunityPosts(
   const url = new URL(endpoint);
   if (filter.game) url.searchParams.set('game', filter.game);
   if (filter.topic) url.searchParams.set('topic', filter.topic);
+  if (filter.audience) url.searchParams.set('audience', filter.audience);
+  if (filter.relatedTo) url.searchParams.set('relatedTo', filter.relatedTo);
   if (options.before !== undefined) url.searchParams.set('before', String(options.before));
   const response = await fetch(url, { signal: options.signal ?? null, credentials: 'omit' });
   if (!response.ok) throw new Error('Community feed unavailable');

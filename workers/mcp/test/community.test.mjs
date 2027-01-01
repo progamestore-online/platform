@@ -61,6 +61,35 @@ test('exact lookup returns public creator and treats missing IDs as unavailable'
     404,
   );
 });
+
+test('child-mode reads fail closed without a trusted record-specific approval authority', async () => {
+  const { config, events } = fixture();
+  const page = await handleCommunity(new Request(`${base}?audience=child`), config);
+  assert.deepEqual(await page.json(), { posts: [], next: null });
+  const detail = await handleCommunity(
+    new Request(`${base}?audience=child&game=influenca&id=known`),
+    config,
+  );
+  assert.equal(detail.status, 404);
+  assert.deepEqual(events, []);
+});
+
+test('related feed requires an existing source post and excludes its source ID', async () => {
+  const { config, events } = fixture();
+  const response = await handleCommunity(
+    new Request(`${base}?game=influenca&relatedTo=known&before=12`),
+    config,
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(events, [
+    ['influenca', 'known'],
+    { game: 'influenca', topic: undefined, before: 12, excludeSourceId: 'known' },
+  ]);
+  assert.equal(
+    (await handleCommunity(new Request(`${base}?game=influenca&relatedTo=missing`), config)).status,
+    404,
+  );
+});
 const post = (game, body, token = writer) =>
   new Request(`${base}?game=${game}`, {
     method: 'POST',
