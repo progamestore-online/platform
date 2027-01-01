@@ -7,9 +7,15 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 register(
   `data:text/javascript,${encodeURIComponent(`export async function resolve(s,c,n){return s.startsWith('.') && s.endsWith('.js') && c.parentURL?.includes('/src/') ? n(s.slice(0,-3)+'.ts',c) : n(s,c)}`)}`,
 );
-const { trustedRelease, CloudflareWorkerProvider, verifyOidcToken, DurableReceiptStore } = await import('../src/trusted-release.ts');
+const { trustedRelease, CloudflareWorkerProvider, verifyOidcToken, DurableReceiptStore } =
+  await import('../src/trusted-release.ts');
 const releaseKey = await generateKeyPair('RS256', { extractable: true });
-const releaseJwk = { ...await exportJWK(releaseKey.publicKey), kid: 'release-test', alg: 'RS256', use: 'sig' };
+const releaseJwk = {
+  ...(await exportJWK(releaseKey.publicKey)),
+  kid: 'release-test',
+  alg: 'RS256',
+  use: 'sig',
+};
 globalThis.fetch = async (url) => {
   assert.equal(String(url), 'https://token.actions.githubusercontent.com/.well-known/jwks');
   return Response.json({ keys: [releaseJwk] });
@@ -19,18 +25,39 @@ test('OIDC verification requires a valid signature and registered claims', async
   const issuer = 'https://token.actions.githubusercontent.com';
   const key = releaseKey;
   const wrongKey = await generateKeyPair('RS256');
-  const jwk = { ...await exportJWK(key.publicKey), kid: 'release-test', alg: 'RS256', use: 'sig' };
+  const jwk = {
+    ...(await exportJWK(key.publicKey)),
+    kid: 'release-test',
+    alg: 'RS256',
+    use: 'sig',
+  };
   const workflowSha = 'a'.repeat(40);
-  const opts = { audience: 'test-audience', repository: 'progamestore-online/game', repositoryId: '123',
-    ref: 'refs/heads/main', jobWorkflowSha: workflowSha, expectedSha: 'b'.repeat(40),
-    jobWorkflowRef: `progamestore-online/platform/.github/workflows/deploy.yml@${workflowSha}` };
+  const opts = {
+    audience: 'test-audience',
+    repository: 'progamestore-online/game',
+    repositoryId: '123',
+    ref: 'refs/heads/main',
+    jobWorkflowSha: workflowSha,
+    expectedSha: 'b'.repeat(40),
+    jobWorkflowRef: `progamestore-online/platform/.github/workflows/deploy.yml@${workflowSha}`,
+  };
   const now = Math.floor(Date.now() / 1000);
-  const claims = { iss: issuer, aud: opts.audience, iat: now, nbf: now - 1, exp: now + 300,
-    repository: opts.repository, repository_id: opts.repositoryId, ref: opts.ref,
-    job_workflow_ref: opts.jobWorkflowRef, job_workflow_sha: workflowSha,
-    event_name: 'push', sha: opts.expectedSha };
-  const sign = (payload, privateKey = key.privateKey) => new SignJWT(payload)
-    .setProtectedHeader({ alg: 'RS256', kid: 'release-test' }).sign(privateKey);
+  const claims = {
+    iss: issuer,
+    aud: opts.audience,
+    iat: now,
+    nbf: now - 1,
+    exp: now + 300,
+    repository: opts.repository,
+    repository_id: opts.repositoryId,
+    ref: opts.ref,
+    job_workflow_ref: opts.jobWorkflowRef,
+    job_workflow_sha: workflowSha,
+    event_name: 'push',
+    sha: opts.expectedSha,
+  };
+  const sign = (payload, privateKey = key.privateKey) =>
+    new SignJWT(payload).setProtectedHeader({ alg: 'RS256', kid: 'release-test' }).sign(privateKey);
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
     assert.equal(String(url), `${issuer}/.well-known/jwks`);
@@ -40,11 +67,17 @@ test('OIDC verification requires a valid signature and registered claims', async
     assert.deepEqual(await verifyOidcToken(await sign(claims), opts), claims);
     await assert.rejects(verifyOidcToken(await sign(claims, wrongKey.privateKey), opts));
     for (const change of [
-      { aud: 'wrong' }, { aud: [opts.audience] }, { repository: 'progamestore-online/other' },
-      { repository_id: '124' }, { ref: 'refs/heads/other' }, { sha: 'c'.repeat(40) },
+      { aud: 'wrong' },
+      { aud: [opts.audience] },
+      { repository: 'progamestore-online/other' },
+      { repository_id: '124' },
+      { ref: 'refs/heads/other' },
+      { sha: 'c'.repeat(40) },
       { job_workflow_ref: opts.jobWorkflowRef.replace('deploy.yml', 'other.yml') },
-      { exp: now - 1 }, { nbf: now + 300 },
-    ]) await assert.rejects(verifyOidcToken(await sign({ ...claims, ...change }), opts));
+      { exp: now - 1 },
+      { nbf: now + 300 },
+    ])
+      await assert.rejects(verifyOidcToken(await sign({ ...claims, ...change }), opts));
     const { exp, ...withoutExp } = claims;
     assert.ok(exp);
     await assert.rejects(verifyOidcToken(await sign(withoutExp), opts));
@@ -53,42 +86,112 @@ test('OIDC verification requires a valid signature and registered claims', async
     globalThis.fetch = originalFetch;
   }
 });
-const cfTarget = { accountId: 'c1089bfcc43c1c6c2aa89e584e86f0bc', workerName: 'promy-game', zoneId: 'zone', routePattern: 'my-game.progamestore.online/*', bindings: [] };
+const cfTarget = {
+  accountId: 'c1089bfcc43c1c6c2aa89e584e86f0bc',
+  workerName: 'promy-game',
+  zoneId: 'zone',
+  routePattern: 'my-game.progamestore.online/*',
+  bindings: [],
+};
 const withPreflight = (upload) => async (url, init) => {
-  if (String(url).endsWith('/settings')) return Response.json({ success: true, result: { bindings: [] } });
-  if (String(url).endsWith('/workers/routes')) return Response.json({ success: true, result: [{ pattern: cfTarget.routePattern, script: cfTarget.workerName }] });
+  if (String(url).endsWith('/settings'))
+    return Response.json({ success: true, result: { bindings: [] } });
+  if (String(url).endsWith('/workers/routes'))
+    return Response.json({
+      success: true,
+      result: [{ pattern: cfTarget.routePattern, script: cfTarget.workerName }],
+    });
   return upload(url, init);
 };
-const fileName = Buffer.from('index.js'), fileContent = Buffer.from('export default {}');
-const localHeader = Buffer.alloc(30); localHeader.writeUInt32LE(0x04034b50); localHeader.writeUInt32LE(fileContent.length, 18); localHeader.writeUInt32LE(fileContent.length, 22); localHeader.writeUInt16LE(fileName.length, 26);
-const centralHeader = Buffer.alloc(46); centralHeader.writeUInt32LE(0x02014b50); centralHeader.writeUInt32LE(fileContent.length, 20); centralHeader.writeUInt32LE(fileContent.length, 24); centralHeader.writeUInt16LE(fileName.length, 28);
-const localEntry = Buffer.concat([localHeader, fileName, fileContent]), centralEntry = Buffer.concat([centralHeader, fileName]);
-const endRecord = Buffer.alloc(22); endRecord.writeUInt32LE(0x06054b50); endRecord.writeUInt16LE(1, 8); endRecord.writeUInt16LE(1, 10); endRecord.writeUInt32LE(centralEntry.length, 12); endRecord.writeUInt32LE(localEntry.length, 16);
+const fileName = Buffer.from('index.js'),
+  fileContent = Buffer.from('export default {}');
+const localHeader = Buffer.alloc(30);
+localHeader.writeUInt32LE(0x04034b50);
+localHeader.writeUInt32LE(fileContent.length, 18);
+localHeader.writeUInt32LE(fileContent.length, 22);
+localHeader.writeUInt16LE(fileName.length, 26);
+const centralHeader = Buffer.alloc(46);
+centralHeader.writeUInt32LE(0x02014b50);
+centralHeader.writeUInt32LE(fileContent.length, 20);
+centralHeader.writeUInt32LE(fileContent.length, 24);
+centralHeader.writeUInt16LE(fileName.length, 28);
+const localEntry = Buffer.concat([localHeader, fileName, fileContent]),
+  centralEntry = Buffer.concat([centralHeader, fileName]);
+const endRecord = Buffer.alloc(22);
+endRecord.writeUInt32LE(0x06054b50);
+endRecord.writeUInt16LE(1, 8);
+endRecord.writeUInt16LE(1, 10);
+endRecord.writeUInt32LE(centralEntry.length, 12);
+endRecord.writeUInt32LE(localEntry.length, 16);
 const testZip = Buffer.concat([localEntry, centralEntry, endRecord]);
 const testDigest = createHash('sha256').update(testZip).digest('hex');
 
 test('Cloudflare provider rejects a different account', async () => {
-  assert.equal((await new CloudflareWorkerProvider('token', cfTarget).verifyTarget({ ...cfTarget, accountId: 'other' })).ok, false);
+  assert.equal(
+    (
+      await new CloudflareWorkerProvider('token', cfTarget).verifyTarget({
+        ...cfTarget,
+        accountId: 'other',
+      })
+    ).ok,
+    false,
+  );
 });
 test('Cloudflare provider rejects a different worker', async () => {
-  assert.equal((await new CloudflareWorkerProvider('token', cfTarget).verifyTarget({ ...cfTarget, workerName: 'other' })).ok, false);
+  assert.equal(
+    (
+      await new CloudflareWorkerProvider('token', cfTarget).verifyTarget({
+        ...cfTarget,
+        workerName: 'other',
+      })
+    ).ok,
+    false,
+  );
 });
 test('Cloudflare provider rejects a prefix-matching but unregistered worker', async () => {
-  assert.equal((await new CloudflareWorkerProvider('token', cfTarget).verifyTarget({ ...cfTarget, workerName: 'promy-game-other' })).ok, false);
+  assert.equal(
+    (
+      await new CloudflareWorkerProvider('token', cfTarget).verifyTarget({
+        ...cfTarget,
+        workerName: 'promy-game-other',
+      })
+    ).ok,
+    false,
+  );
 });
 test('Cloudflare provider rejects a different zone', async () => {
-  assert.equal((await new CloudflareWorkerProvider('token', cfTarget).verifyTarget({ ...cfTarget, zoneId: 'other' })).ok, false);
+  assert.equal(
+    (
+      await new CloudflareWorkerProvider('token', cfTarget).verifyTarget({
+        ...cfTarget,
+        zoneId: 'other',
+      })
+    ).ok,
+    false,
+  );
 });
 test('Cloudflare provider accepts the exact registered target', async () => {
-  assert.equal((await new CloudflareWorkerProvider('token', cfTarget).verifyTarget({ ...cfTarget })).ok, true);
+  assert.equal(
+    (await new CloudflareWorkerProvider('token', cfTarget).verifyTarget({ ...cfTarget })).ok,
+    true,
+  );
 });
 test('Cloudflare preflight rejects mismatched bindings or route before upload', async () => {
   for (const mismatch of ['bindings', 'route']) {
     let uploads = 0;
     const provider = new CloudflareWorkerProvider('token', cfTarget, async (url, init) => {
-      if (String(url).endsWith('/settings')) return Response.json({ success: true, result: { bindings: mismatch === 'bindings' ? [{ name: 'OTHER' }] : [] } });
-      if (String(url).endsWith('/workers/routes')) return Response.json({ success: true, result: [{ pattern: cfTarget.routePattern, script: 'other' }] });
-      uploads++; return new Response();
+      if (String(url).endsWith('/settings'))
+        return Response.json({
+          success: true,
+          result: { bindings: mismatch === 'bindings' ? [{ name: 'OTHER' }] : [] },
+        });
+      if (String(url).endsWith('/workers/routes'))
+        return Response.json({
+          success: true,
+          result: [{ pattern: cfTarget.routePattern, script: 'other' }],
+        });
+      uploads++;
+      return new Response();
     });
     assert.equal((await provider.deploy(cfTarget, testZip, testDigest)).success, false);
     assert.equal(uploads, 0);
@@ -96,30 +199,87 @@ test('Cloudflare preflight rejects mismatched bindings or route before upload', 
 });
 test('Cloudflare deployment remains disabled after successful preflight', async () => {
   let writes = 0;
-  const provider = new CloudflareWorkerProvider('token', cfTarget, withPreflight(async () => { writes++; throw new Error('unexpected write'); }));
+  const provider = new CloudflareWorkerProvider(
+    'token',
+    cfTarget,
+    withPreflight(async () => {
+      writes++;
+      throw new Error('unexpected write');
+    }),
+  );
   const result = await provider.deploy(cfTarget, testZip, testDigest);
   assert.equal(result.success, false);
   assert.equal(result.error, 'Cloudflare deployment disabled');
   assert.equal(writes, 0);
 });
+
+test('a matching binding name cannot authorize a different resource or an upload', async () => {
+  const target = { ...cfTarget, bindings: ['ROOM'] };
+  let writes = 0;
+  const provider = new CloudflareWorkerProvider('token', target, async (url, init) => {
+    if (init?.method && init.method !== 'GET') writes++;
+    if (String(url).endsWith('/settings'))
+      return Response.json({
+        success: true,
+        result: {
+          bindings: [
+            { name: 'ROOM', type: 'durable_object_namespace', namespace_id: 'wrong-resource' },
+          ],
+        },
+      });
+    if (String(url).endsWith('/workers/routes'))
+      return Response.json({
+        success: true,
+        result: [{ pattern: target.routePattern, script: target.workerName }],
+      });
+    throw new Error('unexpected request');
+  });
+  const result = await provider.deploy(target, testZip, testDigest);
+  assert.equal(result.success, false);
+  assert.equal(result.error, 'Binding preservation unavailable');
+  assert.equal(writes, 0);
+});
 test('Cloudflare provider rejects a digest mismatch before upload', async () => {
   let calls = 0;
-  const provider = new CloudflareWorkerProvider('token', cfTarget, withPreflight(async () => { calls++; return new Response(); }));
+  const provider = new CloudflareWorkerProvider(
+    'token',
+    cfTarget,
+    withPreflight(async () => {
+      calls++;
+      return new Response();
+    }),
+  );
   assert.equal((await provider.deploy(cfTarget, testZip, '0'.repeat(64))).success, false);
   assert.equal(calls, 0);
 });
 const sha = 'a'.repeat(40);
 const workflowSha = 'b'.repeat(40);
-const oidcPolicy = { audience: 'test-audience', repository: 'progamestore-online/my-game', repositoryId: '123',
-  ref: 'refs/heads/main', jobWorkflowSha: workflowSha,
-  jobWorkflowRef: `progamestore-online/platform/.github/workflows/deploy.yml@${workflowSha}` };
+const oidcPolicy = {
+  audience: 'test-audience',
+  repository: 'progamestore-online/my-game',
+  repositoryId: '123',
+  ref: 'refs/heads/main',
+  jobWorkflowSha: workflowSha,
+  jobWorkflowRef: `progamestore-online/platform/.github/workflows/deploy.yml@${workflowSha}`,
+};
 async function releaseToken(audience = oidcPolicy.audience) {
   const now = Math.floor(Date.now() / 1000);
-  return new SignJWT({ iss: 'https://token.actions.githubusercontent.com', aud: audience,
-    iat: now, nbf: now - 1, exp: now + 300, repository: oidcPolicy.repository,
-    repository_id: oidcPolicy.repositoryId, ref: oidcPolicy.ref, event_name: 'push', sha,
-    job_workflow_ref: oidcPolicy.jobWorkflowRef, job_workflow_sha: workflowSha })
-    .setProtectedHeader({ alg: 'RS256', kid: 'release-test' }).sign(releaseKey.privateKey);
+  return new SignJWT({
+    iss: 'https://token.actions.githubusercontent.com',
+    aud: audience,
+    iat: now,
+    nbf: now - 1,
+    exp: now + 300,
+    repository: oidcPolicy.repository,
+    repository_id: oidcPolicy.repositoryId,
+    ref: oidcPolicy.ref,
+    event_name: 'push',
+    sha,
+    job_workflow_ref: oidcPolicy.jobWorkflowRef,
+    job_workflow_sha: workflowSha,
+  })
+    .setProtectedHeader({ alg: 'RS256', kid: 'release-test' })
+    .sign(releaseKey.privateKey);
 }
 const request = {
   gameId: 'my-game',
@@ -131,7 +291,12 @@ const request = {
   oidcToken: await releaseToken(),
 };
 const receiptEntries = new Map();
-const receiptStore = new DurableReceiptStore({ put: async (key, value) => { receiptEntries.set(key, value); }, get: async key => receiptEntries.get(key) ?? null });
+const receiptStore = new DurableReceiptStore({
+  put: async (key, value) => {
+    receiptEntries.set(key, value);
+  },
+  get: async (key) => receiptEntries.get(key) ?? null,
+});
 function setup() {
   const state = {
     gameId: 'my-game',
@@ -166,7 +331,13 @@ function setup() {
     deploy: async (_target, value) => {
       calls++;
       assert.equal(state.phase, 'DEPLOYING');
-      return { sha: value, scriptHash: 'c'.repeat(64), deploymentId: 'deploy-1', routeId: 'route-1', deployedAt: '2025-01-01T00:00:00.000Z' };
+      return {
+        sha: value,
+        scriptHash: 'c'.repeat(64),
+        deploymentId: 'deploy-1',
+        routeId: 'route-1',
+        deployedAt: '2025-01-01T00:00:00.000Z',
+      };
     },
     verifyLive: async () => true,
   };
@@ -207,7 +378,10 @@ test('validates target and artifact before deploying; replay returns receipt', a
   const receipt = await trustedRelease(x.store, x.provider, oidcPolicy, request, receiptStore);
   assert.equal(receipt.sha, sha);
   assert.equal(x.state.phase, 'DEPLOYED');
-  assert.deepEqual(await trustedRelease(x.store, x.provider, oidcPolicy, request, receiptStore), receipt);
+  assert.deepEqual(
+    await trustedRelease(x.store, x.provider, oidcPolicy, request, receiptStore),
+    receipt,
+  );
   assert.equal(x.calls, 1);
 });
 test('records a safe failure and allows retry', async () => {
@@ -229,12 +403,21 @@ test('records a safe failure and allows retry', async () => {
   );
   assert.equal(x.state.phase, 'CREATED');
   assert.equal(x.state.error, 'Trusted deployment failed');
-  assert.equal((await trustedRelease(x.store, x.provider, oidcPolicy, request, receiptStore)).sha, sha);
+  assert.equal(
+    (await trustedRelease(x.store, x.provider, oidcPolicy, request, receiptStore)).sha,
+    sha,
+  );
 });
 
 test('OIDC gate stores a verified receipt and rejects a wrong audience before provider calls', async () => {
   const valid = setup();
-  const receipt = await trustedRelease(valid.store, valid.provider, oidcPolicy, request, receiptStore);
+  const receipt = await trustedRelease(
+    valid.store,
+    valid.provider,
+    oidcPolicy,
+    request,
+    receiptStore,
+  );
   assert.deepEqual(valid.state.receipt, receipt);
   assert.strictEqual(valid.state.receipt.sha, sha);
   assert.strictEqual(valid.state.receipt.source, 'automatic');
@@ -242,17 +425,38 @@ test('OIDC gate stores a verified receipt and rejects a wrong audience before pr
   assert.ok(valid.state.receipt.deploymentId);
   const invalid = setup();
   let providerCalls = 0;
-  const provider = { ...invalid.provider, validateArtifact: async () => { providerCalls++; throw Error('unexpected'); } };
-  await assert.rejects(trustedRelease(invalid.store, provider, oidcPolicy,
-    { ...request, oidcToken: await releaseToken('wrong-audience') }, receiptStore));
+  const provider = {
+    ...invalid.provider,
+    validateArtifact: async () => {
+      providerCalls++;
+      throw Error('unexpected');
+    },
+  };
+  await assert.rejects(
+    trustedRelease(
+      invalid.store,
+      provider,
+      oidcPolicy,
+      { ...request, oidcToken: await releaseToken('wrong-audience') },
+      receiptStore,
+    ),
+  );
   assert.equal(providerCalls, 0);
   assert.equal(invalid.calls, 0);
 });
 
 test('trustedRelease rejects after deploy if finishRelease throws', async () => {
   const x = setup();
-  const store = { ...x.store, finishRelease: async () => { throw Error('receipt storage failed'); } };
-  await assert.rejects(trustedRelease(store, x.provider, oidcPolicy, request, receiptStore), /receipt storage failed/);
+  const store = {
+    ...x.store,
+    finishRelease: async () => {
+      throw Error('receipt storage failed');
+    },
+  };
+  await assert.rejects(
+    trustedRelease(store, x.provider, oidcPolicy, request, receiptStore),
+    /receipt storage failed/,
+  );
   assert.equal(x.calls, 1);
   assert.equal(x.state.phase, 'DEPLOYING');
 });
@@ -262,14 +466,34 @@ test('writes a durable success receipt', async () => {
   const x = setup();
   await trustedRelease(x.store, x.provider, oidcPolicy, request, receiptStore);
   const record = JSON.parse(receiptEntries.get('receipt:deploy-1'));
-  assert.deepEqual(record, { deploymentId: 'deploy-1', workerName: request.workerName,
-    scriptHash: 'c'.repeat(64), routeId: 'route-1', timestamp: '2025-01-01T00:00:00.000Z', status: 'success' });
+  assert.deepEqual(record, {
+    deploymentId: 'deploy-1',
+    workerName: request.workerName,
+    scriptHash: 'c'.repeat(64),
+    routeId: 'route-1',
+    timestamp: '2025-01-01T00:00:00.000Z',
+    status: 'success',
+  });
 });
 test('writes a durable failure receipt and rethrows deployment error', async () => {
   receiptEntries.clear();
   const x = setup();
   const failure = new Error('provider failure');
-  await assert.rejects(trustedRelease(x.store, { ...x.provider, deploy: async () => { throw failure; } }, oidcPolicy, request, receiptStore), e => e === failure);
+  await assert.rejects(
+    trustedRelease(
+      x.store,
+      {
+        ...x.provider,
+        deploy: async () => {
+          throw failure;
+        },
+      },
+      oidcPolicy,
+      request,
+      receiptStore,
+    ),
+    (e) => e === failure,
+  );
   assert.equal(receiptEntries.size, 1);
   const [key, value] = [...receiptEntries][0];
   const record = JSON.parse(value);

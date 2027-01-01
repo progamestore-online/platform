@@ -1,38 +1,95 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { fetchTrustedArtifact, extractArtifact } from '../src/trusted-artifact.ts';
+import { extractArtifact, fetchTrustedArtifact } from '../src/trusted-artifact.ts';
 
 const sha = 'a'.repeat(40);
 const bytes = new TextEncoder().encode('test artifact');
 const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-const policy = { repo: 'progamestore-online/my-game', repoId: 123, workflowPath: '.github/workflows/release.yml' };
+const policy = {
+  repo: 'progamestore-online/my-game',
+  repoId: 123,
+  workflowPath: '.github/workflows/release.yml',
+};
 const request = { runId: 7, sha, artifactName: 'bundle' };
 
 function zip(name, count = 1) {
-  const filename = Buffer.from(name), content = Buffer.from('export default 1');
-  const local = Buffer.alloc(30); local.writeUInt32LE(0x04034b50); local.writeUInt32LE(content.length, 18); local.writeUInt32LE(content.length, 22); local.writeUInt16LE(filename.length, 26);
-  const central = Buffer.alloc(46); central.writeUInt32LE(0x02014b50); central.writeUInt32LE(content.length, 20); central.writeUInt32LE(content.length, 24); central.writeUInt16LE(filename.length, 28);
+  const filename = Buffer.from(name),
+    content = Buffer.from('export default 1');
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50);
+  local.writeUInt32LE(content.length, 18);
+  local.writeUInt32LE(content.length, 22);
+  local.writeUInt16LE(filename.length, 26);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50);
+  central.writeUInt32LE(content.length, 20);
+  central.writeUInt32LE(content.length, 24);
+  central.writeUInt16LE(filename.length, 28);
   const body = Buffer.concat([local, filename, content]);
   const directory = Buffer.concat([central, filename]);
-  const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50); end.writeUInt16LE(count, 8); end.writeUInt16LE(count, 10); end.writeUInt32LE(directory.length, 12); end.writeUInt32LE(body.length, 16);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt16LE(count, 8);
+  end.writeUInt16LE(count, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(body.length, 16);
   const archive = Buffer.concat([body, directory, end]);
   return archive.buffer.slice(archive.byteOffset, archive.byteOffset + archive.byteLength);
 }
 
-test('extract rejects traversal', async () => assert.rejects(extractArtifact(zip('../evil.js'), policy)));
-test('extract rejects more than 500 entries', async () => assert.rejects(extractArtifact(zip('index.js', 501), policy)));
-test('extract rejects disallowed extensions', async () => assert.rejects(extractArtifact(zip('evil.exe'), policy)));
-test('extract accepts a safe module', async () => assert.equal(new TextDecoder().decode((await extractArtifact(zip('index.mjs'), policy)).get('index.mjs')), 'export default 1'));
+test('extract rejects traversal', async () =>
+  assert.rejects(extractArtifact(zip('../evil.js'), policy)));
+test('extract rejects more than 500 entries', async () =>
+  assert.rejects(extractArtifact(zip('index.js', 501), policy)));
+test('extract rejects disallowed extensions', async () =>
+  assert.rejects(extractArtifact(zip('evil.exe'), policy)));
+test('extract accepts a safe module', async () =>
+  assert.equal(
+    new TextDecoder().decode((await extractArtifact(zip('index.mjs'), policy)).get('index.mjs')),
+    'export default 1',
+  ));
 
 function mock(changes = {}) {
   return async (url, init) => {
     const path = new URL(url).pathname;
-    if (path === '/repos/progamestore-online/my-game') return Response.json({ id: changes.repoId ?? 123, full_name: policy.repo, default_branch: 'main' });
+    if (path === '/repos/progamestore-online/my-game')
+      return Response.json({
+        id: changes.repoId ?? 123,
+        full_name: policy.repo,
+        default_branch: 'main',
+      });
     if (path.endsWith('/commits/main')) return Response.json({ sha });
-    if (path.endsWith('/actions/runs/7')) return Response.json({ id: 7, path: policy.workflowPath, event: 'push', status: 'completed', conclusion: changes.conclusion ?? 'success', head_sha: sha, head_branch: 'main', repository: { id: 123 }, head_repository: { id: 123 } });
-    if (path.endsWith('/actions/runs/7/artifacts')) return Response.json({ total_count: 1, artifacts: [{ id: 42, name: 'bundle', expired: false, size_in_bytes: bytes.length, digest: changes.digest ?? digest }] });
-    if (path.endsWith('/actions/artifacts/42/zip')) return new Response(null, { status: 302, headers: { location: 'https://objects.githubusercontent.com/bundle' } });
+    if (path.endsWith('/actions/runs/7'))
+      return Response.json({
+        id: 7,
+        path: policy.workflowPath,
+        event: 'push',
+        status: 'completed',
+        conclusion: changes.conclusion ?? 'success',
+        head_sha: sha,
+        head_branch: 'main',
+        repository: { id: 123 },
+        head_repository: { id: 123 },
+      });
+    if (path.endsWith('/actions/runs/7/artifacts'))
+      return Response.json({
+        total_count: 1,
+        artifacts: [
+          {
+            id: 42,
+            name: 'bundle',
+            expired: false,
+            size_in_bytes: bytes.length,
+            digest: changes.digest ?? digest,
+          },
+        ],
+      });
+    if (path.endsWith('/actions/artifacts/42/zip'))
+      return new Response(null, {
+        status: 302,
+        headers: { location: 'https://objects.githubusercontent.com/bundle' },
+      });
     if (url === 'https://objects.githubusercontent.com/bundle') {
       assert.equal(init.headers, undefined);
       return new Response(bytes);
@@ -48,17 +105,32 @@ test('authenticates metadata and digest without forwarding credentials to the do
 });
 
 test('rejects mismatched repository, run result and digest', async () => {
-  for (const changes of [{ repoId: 99 }, { conclusion: 'failure' }, { digest: `sha256:${'0'.repeat(64)}` }]) {
-    assert.equal((await fetchTrustedArtifact(policy, request, 'fake-token', mock(changes))).ok, false);
+  for (const changes of [
+    { repoId: 99 },
+    { conclusion: 'failure' },
+    { digest: `sha256:${'0'.repeat(64)}` },
+  ]) {
+    assert.equal(
+      (await fetchTrustedArtifact(policy, request, 'fake-token', mock(changes))).ok,
+      false,
+    );
   }
 });
 
 test('rejects API failure and untrusted redirects', async () => {
-  assert.equal((await fetchTrustedArtifact(policy, request, 'fake-token', async () => { throw Error('failure'); })).ok, false);
+  assert.equal(
+    (
+      await fetchTrustedArtifact(policy, request, 'fake-token', async () => {
+        throw Error('failure');
+      })
+    ).ok,
+    false,
+  );
   const base = mock();
-  const redirect = async (url, init) => String(url).includes('/actions/artifacts/42/zip')
-    ? new Response(null, { status: 302, headers: { location: 'https://evil.example/archive' } })
-    : base(url, init);
+  const redirect = async (url, init) =>
+    String(url).includes('/actions/artifacts/42/zip')
+      ? new Response(null, { status: 302, headers: { location: 'https://evil.example/archive' } })
+      : base(url, init);
   assert.equal((await fetchTrustedArtifact(policy, request, 'fake-token', redirect)).ok, false);
 });
 

@@ -19,14 +19,25 @@ const maxBytes = 20 * 1024 * 1024;
 const failure = (): ArtifactResult => ({ ok: false, reason: 'Artifact validation failed' });
 
 /** Extract a bounded, single-disk ZIP without executing its contents. */
-export async function extractArtifact(zipBuffer: ArrayBuffer, _policy: ArtifactPolicy): Promise<Map<string, Uint8Array>> {
+export async function extractArtifact(
+  zipBuffer: ArrayBuffer,
+  _policy: ArtifactPolicy,
+): Promise<Map<string, Uint8Array>> {
   const bytes = new Uint8Array(zipBuffer);
   const view = new DataView(zipBuffer);
-  const bad = (): never => { throw new Error('Invalid artifact archive'); };
+  const bad = (): never => {
+    throw new Error('Invalid artifact archive');
+  };
   if (bytes.length < 22 || bytes.length > maxBytes) return bad();
   let end = -1;
   for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
-    if (view.getUint32(i, true) === 0x06054b50 && i + 22 + view.getUint16(i + 20, true) === bytes.length) { end = i; break; }
+    if (
+      view.getUint32(i, true) === 0x06054b50 &&
+      i + 22 + view.getUint16(i + 20, true) === bytes.length
+    ) {
+      end = i;
+      break;
+    }
   }
   if (end < 0 || view.getUint16(end + 4, true) || view.getUint16(end + 6, true)) return bad();
   const count = view.getUint16(end + 10, true);
@@ -37,34 +48,77 @@ export async function extractArtifact(zipBuffer: ArrayBuffer, _policy: ArtifactP
   let total = 0;
   for (let i = 0; i < count; i++) {
     if (pos + 46 > end || view.getUint32(pos, true) !== 0x02014b50) return bad();
-    const flags = view.getUint16(pos + 8, true), method = view.getUint16(pos + 10, true);
-    const compressed = view.getUint32(pos + 20, true), uncompressed = view.getUint32(pos + 24, true);
-    const nameSize = view.getUint16(pos + 28, true), extra = view.getUint16(pos + 30, true), comment = view.getUint16(pos + 32, true);
+    const flags = view.getUint16(pos + 8, true),
+      method = view.getUint16(pos + 10, true);
+    const compressed = view.getUint32(pos + 20, true),
+      uncompressed = view.getUint32(pos + 24, true);
+    const nameSize = view.getUint16(pos + 28, true),
+      extra = view.getUint16(pos + 30, true),
+      comment = view.getUint16(pos + 32, true);
     const local = view.getUint32(pos + 42, true);
-    if (pos + 46 + nameSize + extra + comment > end || flags & 1 || ![0, 8].includes(method) || uncompressed > 5 * 1024 * 1024) return bad();
+    if (
+      pos + 46 + nameSize + extra + comment > end ||
+      flags & 1 ||
+      ![0, 8].includes(method) ||
+      uncompressed > 5 * 1024 * 1024
+    )
+      return bad();
     total += uncompressed;
     if (total > 50 * 1024 * 1024) return bad();
-    const name = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(pos + 46, pos + 46 + nameSize));
-    if (!name || name.startsWith('/') || name.includes('\\') || name.split('/').some(part => !part || part === '.' || part === '..') ||
-        !/\.(js|mjs|cjs|ts|json|html|css|wasm|txt|map)$/i.test(name) || result.has(name)) return bad();
-    if (local + 30 > end || view.getUint32(local, true) !== 0x04034b50 || view.getUint16(local + 6, true) !== flags || view.getUint16(local + 8, true) !== method) return bad();
-    const localNameSize = view.getUint16(local + 26, true), localExtra = view.getUint16(local + 28, true);
+    const name = new TextDecoder('utf-8', { fatal: true }).decode(
+      bytes.subarray(pos + 46, pos + 46 + nameSize),
+    );
+    if (
+      !name ||
+      name.startsWith('/') ||
+      name.includes('\\') ||
+      name.split('/').some((part) => !part || part === '.' || part === '..') ||
+      !/\.(js|mjs|cjs|ts|json|html|css|wasm|txt|map)$/i.test(name) ||
+      result.has(name)
+    )
+      return bad();
+    if (
+      local + 30 > end ||
+      view.getUint32(local, true) !== 0x04034b50 ||
+      view.getUint16(local + 6, true) !== flags ||
+      view.getUint16(local + 8, true) !== method
+    )
+      return bad();
+    const localNameSize = view.getUint16(local + 26, true),
+      localExtra = view.getUint16(local + 28, true);
     const start = local + 30 + localNameSize + localExtra;
-    if (start + compressed > view.getUint32(end + 16, true) || new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(local + 30, local + 30 + localNameSize)) !== name) return bad();
+    if (
+      start + compressed > view.getUint32(end + 16, true) ||
+      new TextDecoder('utf-8', { fatal: true }).decode(
+        bytes.subarray(local + 30, local + 30 + localNameSize),
+      ) !== name
+    )
+      return bad();
     let data: Uint8Array;
     if (method === 0) data = bytes.slice(start, start + compressed);
     else {
-      const stream = new Blob([bytes.slice(start, start + compressed)]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      const stream = new Blob([bytes.slice(start, start + compressed)])
+        .stream()
+        .pipeThrough(new DecompressionStream('deflate-raw'));
       const reader = stream.getReader();
-      const chunks: Uint8Array[] = []; let length = 0;
+      const chunks: Uint8Array[] = [];
+      let length = 0;
       for (;;) {
-        const part = await reader.read(); if (part.done) break;
+        const part = await reader.read();
+        if (part.done) break;
         length += part.value.byteLength;
-        if (length > uncompressed) { await reader.cancel(); return bad(); }
+        if (length > uncompressed) {
+          await reader.cancel();
+          return bad();
+        }
         chunks.push(part.value);
       }
-      data = new Uint8Array(length); let offset = 0;
-      for (const chunk of chunks) { data.set(chunk, offset); offset += chunk.length; }
+      data = new Uint8Array(length);
+      let offset = 0;
+      for (const chunk of chunks) {
+        data.set(chunk, offset);
+        offset += chunk.length;
+      }
     }
     if (data.length !== uncompressed) return bad();
     result.set(name, data);
@@ -82,49 +136,124 @@ export async function fetchTrustedArtifact(
   fetcher: typeof fetch = fetch,
 ): Promise<ArtifactResult> {
   try {
-    if (!/^progamestore-online\/[a-z][a-z0-9-]{0,46}[a-z0-9]$/.test(policy.repo) ||
-        !Number.isSafeInteger(policy.repoId) || policy.repoId <= 0 ||
-        !/^\.github\/workflows\/[a-zA-Z0-9_-]+\.ya?ml$/.test(policy.workflowPath) ||
-        !Number.isSafeInteger(request.runId) || request.runId <= 0 ||
-        !/^[a-f0-9]{40}$/.test(request.sha) ||
-        !/^[a-zA-Z0-9_-]{1,100}$/.test(request.artifactName) || !token) return failure();
+    if (
+      !/^progamestore-online\/[a-z][a-z0-9-]{0,46}[a-z0-9]$/.test(policy.repo) ||
+      !Number.isSafeInteger(policy.repoId) ||
+      policy.repoId <= 0 ||
+      !/^\.github\/workflows\/[a-zA-Z0-9_-]+\.ya?ml$/.test(policy.workflowPath) ||
+      !Number.isSafeInteger(request.runId) ||
+      request.runId <= 0 ||
+      !/^[a-f0-9]{40}$/.test(request.sha) ||
+      !/^[a-zA-Z0-9_-]{1,100}$/.test(request.artifactName) ||
+      !token
+    )
+      return failure();
     const base = `https://api.github.com/repos/${policy.repo}`;
-    const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
     const getJson = async (path: string): Promise<unknown> => {
-      const response = await fetcher(`${base}${path}`, { headers, redirect: 'error', signal: AbortSignal.timeout(10000) });
+      const response = await fetcher(`${base}${path}`, {
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+      });
       if (!response.ok) throw new Error('GitHub request failed');
       return response.json();
     };
-    const repo = await getJson('') as { id?: unknown; full_name?: unknown; default_branch?: unknown };
-    if (repo.id !== policy.repoId || repo.full_name !== policy.repo || repo.default_branch !== 'main') return failure();
-    const head = await getJson('/commits/main') as { sha?: unknown };
-    const run = await getJson(`/actions/runs/${request.runId}`) as {
-      id?: unknown; path?: unknown; event?: unknown; status?: unknown; conclusion?: unknown;
-      head_sha?: unknown; head_branch?: unknown; repository?: { id?: unknown }; head_repository?: { id?: unknown };
+    const repo = (await getJson('')) as {
+      id?: unknown;
+      full_name?: unknown;
+      default_branch?: unknown;
     };
-    if (head.sha !== request.sha || run.id !== request.runId || run.path !== policy.workflowPath ||
-        run.event !== 'push' || run.status !== 'completed' || run.conclusion !== 'success' ||
-        run.head_sha !== request.sha || run.head_branch !== 'main' ||
-        run.repository?.id !== policy.repoId || run.head_repository?.id !== policy.repoId) return failure();
-    const list = await getJson(`/actions/runs/${request.runId}/artifacts?per_page=100`) as {
-      total_count?: unknown; artifacts?: Array<{ id?: unknown; name?: unknown; expired?: unknown; size_in_bytes?: unknown; digest?: unknown }>;
+    if (
+      repo.id !== policy.repoId ||
+      repo.full_name !== policy.repo ||
+      repo.default_branch !== 'main'
+    )
+      return failure();
+    const head = (await getJson('/commits/main')) as { sha?: unknown };
+    const run = (await getJson(`/actions/runs/${request.runId}`)) as {
+      id?: unknown;
+      path?: unknown;
+      event?: unknown;
+      status?: unknown;
+      conclusion?: unknown;
+      head_sha?: unknown;
+      head_branch?: unknown;
+      repository?: { id?: unknown };
+      head_repository?: { id?: unknown };
     };
-    if (!Array.isArray(list.artifacts) || typeof list.total_count !== 'number' ||
-        list.total_count !== list.artifacts.length || list.artifacts.length > 100) return failure();
+    if (
+      head.sha !== request.sha ||
+      run.id !== request.runId ||
+      run.path !== policy.workflowPath ||
+      run.event !== 'push' ||
+      run.status !== 'completed' ||
+      run.conclusion !== 'success' ||
+      run.head_sha !== request.sha ||
+      run.head_branch !== 'main' ||
+      run.repository?.id !== policy.repoId ||
+      run.head_repository?.id !== policy.repoId
+    )
+      return failure();
+    const list = (await getJson(`/actions/runs/${request.runId}/artifacts?per_page=100`)) as {
+      total_count?: unknown;
+      artifacts?: Array<{
+        id?: unknown;
+        name?: unknown;
+        expired?: unknown;
+        size_in_bytes?: unknown;
+        digest?: unknown;
+      }>;
+    };
+    if (
+      !Array.isArray(list.artifacts) ||
+      typeof list.total_count !== 'number' ||
+      list.total_count !== list.artifacts.length ||
+      list.artifacts.length > 100
+    )
+      return failure();
     const matches = list.artifacts.filter((item) => item.name === request.artifactName);
     if (matches.length !== 1) return failure();
     const artifact = matches[0];
-    if (!Number.isSafeInteger(artifact.id) || (artifact.id as number) <= 0 || artifact.expired !== false ||
-        typeof artifact.size_in_bytes !== 'number' || artifact.size_in_bytes <= 0 || artifact.size_in_bytes > maxBytes ||
-        typeof artifact.digest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(artifact.digest)) return failure();
-    const redirect = await fetcher(`${base}/actions/artifacts/${artifact.id}/zip`, { headers, redirect: 'manual', signal: AbortSignal.timeout(10000) });
+    if (
+      !Number.isSafeInteger(artifact.id) ||
+      (artifact.id as number) <= 0 ||
+      artifact.expired !== false ||
+      typeof artifact.size_in_bytes !== 'number' ||
+      artifact.size_in_bytes <= 0 ||
+      artifact.size_in_bytes > maxBytes ||
+      typeof artifact.digest !== 'string' ||
+      !/^sha256:[a-f0-9]{64}$/.test(artifact.digest)
+    )
+      return failure();
+    const redirect = await fetcher(`${base}/actions/artifacts/${artifact.id}/zip`, {
+      headers,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10000),
+    });
     if (redirect.status !== 302) return failure();
     const location = redirect.headers.get('location');
     if (!location) return failure();
     const url = new URL(location);
-    if (url.protocol !== 'https:' || url.username || url.password || url.port ||
-        !(url.hostname === 'objects.githubusercontent.com' || url.hostname.endsWith('.actions.githubusercontent.com'))) return failure();
-    const response = await fetcher(url.toString(), { redirect: 'error', signal: AbortSignal.timeout(10000) });
+    if (
+      url.protocol !== 'https:' ||
+      url.username ||
+      url.password ||
+      url.port ||
+      !(
+        url.hostname === 'objects.githubusercontent.com' ||
+        url.hostname.endsWith('.actions.githubusercontent.com')
+      )
+    )
+      return failure();
+    const response = await fetcher(url.toString(), {
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
+    });
     if (!response.ok || !response.body) return failure();
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
@@ -133,13 +262,19 @@ export async function fetchTrustedArtifact(
       const part = await reader.read();
       if (part.done) break;
       size += part.value.byteLength;
-      if (size > maxBytes) { await reader.cancel(); return failure(); }
+      if (size > maxBytes) {
+        await reader.cancel();
+        return failure();
+      }
       chunks.push(part.value);
     }
     if (size !== artifact.size_in_bytes) return failure();
     const bytes = new Uint8Array(size);
     let offset = 0;
-    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
     const digest = `sha256:${Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
     if (digest !== artifact.digest) return failure();
