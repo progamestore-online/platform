@@ -7,7 +7,9 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 register(
   `data:text/javascript,${encodeURIComponent(`export async function resolve(s,c,n){return s.startsWith('.') && s.endsWith('.js') && c.parentURL?.includes('/src/') ? n(s.slice(0,-3)+'.ts',c) : n(s,c)}`)}`,
 );
-const { handleTrustedPublisher } = await import('../src/trusted-publisher.ts');
+const { handleTrustedPublisher: routeHandler } = await import('../src/trusted-publisher.ts');
+const handleTrustedPublisher = (...args) =>
+  routeHandler(...args, { maxWaitMs: 120, initialDelayMs: 2 });
 const key = await generateKeyPair('RS256', { extractable: true });
 const appKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
   type: 'pkcs1',
@@ -186,7 +188,10 @@ function scenario(bad = '') {
   let activations = 0,
     uploads = 0,
     fenceCount = 0,
-    calls = 0;
+    calls = 0,
+    deploymentReads = 0,
+    markerReads = 0,
+    proofReads = 0;
   const registry = {
     async getRelease() {
       return structuredClone(state);
@@ -367,6 +372,8 @@ function scenario(bad = '') {
         return new Response('DO NOT LOG RAW BODY', { status: 403 });
       if (path === '/index.html' && bad === 'proof-too-big')
         return new Response(new Uint8Array(5 * 1024 * 1024 + 1));
+      if (path === '/index.html' && activations && bad === 'propagation' && ++proofReads === 1)
+        return new Response('<html>old asset</html>');
       if (path === '/index.html')
         return new Response(
           activations || bad === 'unchanged-proof'
@@ -376,7 +383,11 @@ function scenario(bad = '') {
             : '<html>old asset</html>',
         );
       if (path === '/pgs-build-id.txt')
-        return new Response(bad === 'wrong-marker' ? 'wrong' : marker);
+        return new Response(
+          bad === 'wrong-marker' || (bad === 'propagation' && ++markerReads === 1)
+            ? 'wrong'
+            : marker,
+        );
     }
     if (u.hostname === 'api.cloudflare.com') {
       assert.equal(
@@ -445,6 +456,19 @@ function scenario(bad = '') {
       }
       if (path.endsWith(`/versions/${versionId}`))
         return Response.json({ success: true, result: { id: versionId } });
+      if (path.endsWith('/deployments') && bad === 'propagation' && ++deploymentReads === 1)
+        return Response.json({
+          success: true,
+          result: {
+            deployments: [
+              {
+                id: '44444444-4444-4444-8444-444444444444',
+                strategy: 'percentage',
+                versions: [{ version_id: '55555555-5555-4555-8555-555555555555', percentage: 100 }],
+              },
+            ],
+          },
+        });
       if (path.endsWith('/deployments'))
         return Response.json({
           success: true,
@@ -479,6 +503,9 @@ function scenario(bad = '') {
     },
     get storedObjects() {
       return objects.size;
+    },
+    get readbacks() {
+      return { deploymentReads, markerReads, proofReads };
     },
   };
 }
@@ -669,4 +696,27 @@ test('fenced provider stages report only fixed substage and sanitized HTTP statu
     assert.equal(s.uploads, versions, bad);
     assert.equal(s.activations, activations, bad);
   }
+});
+
+test('post-activation read-only polling accepts propagation only after all exact evidence matches', async () => {
+  const s = scenario('propagation');
+  const response = await handleTrustedPublisher(await request(), s.config, s.registry, s.fetcher);
+  assert.equal(response.status, 200, JSON.stringify(s.state));
+  assert.equal(s.activations, 1);
+  assert.equal(s.uploads, 1);
+  assert.ok(s.readbacks.deploymentReads > 1);
+  assert.ok(s.readbacks.markerReads > 1);
+  assert.ok(s.readbacks.proofReads > 1);
+  assert.equal(s.state.phase, 'DEPLOYED');
+  const wrong = scenario('wrong-asset');
+  const failed = await handleTrustedPublisher(
+    await request(),
+    wrong.config,
+    wrong.registry,
+    wrong.fetcher,
+  );
+  assert.equal(failed.status, 409);
+  assert.equal(wrong.activations, 1);
+  assert.equal(wrong.uploads, 1);
+  assert.equal(wrong.state.phase, 'RECOVERY_REQUIRED');
 });

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { register } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -12,7 +13,7 @@ export async function resolve(s,c,n){
 );
 const { GameRegistry } = await import('../src/game-registry.ts');
 
-function registry() {
+function registry(env = {}) {
   const db = new DatabaseSync(':memory:');
   const sql = {
     exec(query, ...args) {
@@ -46,7 +47,7 @@ function registry() {
           },
         },
       },
-      {},
+      env,
     ),
     db,
     alarms,
@@ -549,4 +550,125 @@ test('authentic uploaded version checkpoint fences the recovery receipt and cann
   await store.finishRelease('new-game', nextSha, next, nextReceipt);
   assert.deepEqual((await store.getRelease('new-game')).receipt, nextReceipt);
   assert.deepEqual((await store.beginRelease('new-game', 'owner', nextSha)).receipt, nextReceipt);
+});
+
+async function recoveryRegistry(env = { TRUSTED_PUBLISHER_ENABLED: 'false' }, pending = false) {
+  const { store, db } = registry(env);
+  const jade = { ...input, gameId: 'jade-arena', name: 'Jade' };
+  const creation = await store.reserveCreation(jade);
+  await store.updateCreation(creation.creationId, {
+    state: 'complete',
+    reserveStep: 'done',
+    repoStep: 'done',
+    scaffoldStep: 'done',
+    ownerStep: 'done',
+    repoId: 123,
+    error: null,
+  });
+  db.prepare(
+    "INSERT INTO games(id,name,repo,owner_id,state) VALUES ('jade-arena','Jade','progamestore-online/jade-arena','owner','ready')",
+  ).run();
+  const failedSha = 'a'.repeat(40),
+    attemptId = (await store.beginRelease('jade-arena', 'owner', failedSha)).attemptId;
+  if (pending)
+    await store.recordReleaseVersion('jade-arena', failedSha, attemptId, {
+      versionId: '22222222-2222-4222-8222-222222222222',
+      routeId: '3'.repeat(32),
+      artifactId: 42,
+      runId: 7,
+      artifactDigest: `sha256:${'4'.repeat(64)}`,
+      proofPath: 'manifest.json',
+      proofSha256: '5'.repeat(64),
+    });
+  await store.failRelease('jade-arena', failedSha, attemptId);
+  const evidence = {
+    gameId: 'jade-arena',
+    ownerId: 'owner',
+    failedSha,
+    attemptId,
+    releaseRunId: 8,
+    buildRunId: 7,
+    artifactId: 42,
+    artifactDigest: `sha256:${'4'.repeat(64)}`,
+    baseline: {
+      sourceSha: 'b'.repeat(40),
+      versionId: '66666666-6666-4666-8666-666666666666',
+      deploymentId: '77777777-7777-4777-8777-777777777777',
+      routeId: '3'.repeat(32),
+      proofSha256: '5'.repeat(64),
+    },
+    gate: { source: 'app', updatedAt: new Date().toISOString() },
+  };
+  const digest = (e) => `sha256:${createHash('sha256').update(JSON.stringify(e)).digest('hex')}`;
+  return { store, db, evidence, digest };
+}
+
+test('exact Jade unpublished recovery CAS retains immutable audit and forbids abandoned source reuse', async () => {
+  const { store, db, evidence, digest } = await recoveryRegistry();
+  for (const changed of [
+    { ...evidence, ownerId: 'other' },
+    { ...evidence, attemptId: '11111111-1111-4111-8111-111111111111' },
+    { ...evidence, failedSha: 'c'.repeat(40) },
+  ])
+    await assert.rejects(
+      store.abandonUnpublishedRelease(changed, digest(changed)),
+      /state changed/,
+    );
+  await assert.rejects(
+    store.abandonUnpublishedRelease(evidence, `sha256:${'0'.repeat(64)}`),
+    /confirmation mismatch/,
+  );
+  assert.equal((await store.getRelease('jade-arena')).phase, 'RECOVERY_REQUIRED');
+  assert.equal(
+    db.prepare('SELECT COUNT(*) AS count FROM trusted_release_abandonments').get().count,
+    0,
+  );
+  await store.abandonUnpublishedRelease(evidence, digest(evidence));
+  const current = await store.getRelease('jade-arena');
+  assert.equal(current.phase, 'CREATED');
+  assert.equal(current.artifactSha, null);
+  assert.equal(current.receipt, null);
+  const audit = db.prepare('SELECT * FROM trusted_release_abandonments').get();
+  assert.equal(audit.attempt_id, evidence.attemptId);
+  assert.equal(audit.failed_sha, evidence.failedSha);
+  assert.equal(audit.owner_id, evidence.ownerId);
+  assert.deepEqual(JSON.parse(audit.evidence), evidence);
+  assert.equal(audit.confirmation_digest, digest(evidence));
+  assert.equal(
+    (await store.beginRelease('jade-arena', 'owner', evidence.failedSha)).status,
+    'CONFLICT',
+  );
+  await assert.rejects(
+    store.abandonUnpublishedRelease(evidence, digest(evidence)),
+    /state changed/,
+  );
+  assert.equal(
+    (await store.beginRelease('jade-arena', 'owner', 'c'.repeat(40))).status,
+    'ACQUIRED',
+  );
+  assert.equal(
+    db.prepare('SELECT COUNT(*) AS count FROM trusted_release_abandonments').get().count,
+    1,
+  );
+});
+test('recovery CAS refuses pending version checkpoint, enabled publisher and stale attestation', async () => {
+  for (const [env, pending, bad] of [
+    [{ TRUSTED_PUBLISHER_ENABLED: 'false' }, true, 'pending'],
+    [{ TRUSTED_PUBLISHER_ENABLED: 'true' }, false, 'enabled'],
+    [{ TRUSTED_PUBLISHER_ENABLED: 'false' }, false, 'stale'],
+  ]) {
+    const { store, db, evidence, digest } = await recoveryRegistry(env, pending);
+    if (bad === 'stale')
+      evidence.gate = {
+        source: 'operator-attested',
+        updatedAt: new Date(Date.now() - 400000).toISOString(),
+        observedAt: new Date(Date.now() - 360000).toISOString(),
+      };
+    await assert.rejects(store.abandonUnpublishedRelease(evidence, digest(evidence)));
+    assert.equal((await store.getRelease('jade-arena')).phase, 'RECOVERY_REQUIRED');
+    assert.equal(
+      db.prepare('SELECT COUNT(*) AS count FROM trusted_release_abandonments').get().count,
+      0,
+    );
+  }
 });

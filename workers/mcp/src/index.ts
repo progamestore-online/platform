@@ -33,6 +33,7 @@ import { deployStatus, publishGame } from './tools/release.js';
 import { toolResult as result } from './tools/result.js';
 import { publishVenueAsset, venueAssetGuide } from './tools/venue-assets.js';
 import { handleTrustedPublisher } from './trusted-publisher.js';
+import { confirmTrustedRecovery, inspectTrustedRecovery } from './trusted-recovery.js';
 
 export { CommunityFeed } from './community-feed.js';
 export { SUPPORTED_COMMUNITY_SOURCES } from './community-route.js';
@@ -253,6 +254,41 @@ export class PgsMcpAgent extends McpAgent<Env, unknown, McpProps> {
               : undefined;
           return creationStatus(registry, creation_id, user, access);
         }),
+    );
+    this.server.registerTool(
+      'get_trusted_release_recovery',
+      {
+        description:
+          'Owner-only read-only inspection of an operator-registered unpublished Jade Arena failed release. Shows exact verified recovery evidence and confirmation digest if safe; does not abandon, deploy, or retry.',
+        inputSchema: { game_id: z.literal('jade-arena') },
+        annotations,
+      },
+      async ({ game_id }) =>
+        result(async () => inspectTrustedRecovery(this.env, registry, await identity(), game_id)),
+    );
+    this.server.registerTool(
+      'abandon_unpublished_release',
+      {
+        description:
+          'Owner-only one-time abandonment of the exact reviewed unpublished Jade attempt, using fresh recovery status confirmation_digest and explicit confirm. Requires publisher disabled, verified unchanged prior provider, terminal failed run/gate and exact audit CAS. Does not delete staged artifact, deploy, or retry.',
+        inputSchema: {
+          game_id: z.literal('jade-arena'),
+          confirmation_digest: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+          confirm: z.boolean(),
+        },
+        annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+      },
+      async ({ game_id, confirmation_digest, confirm }) =>
+        result(async () =>
+          confirmTrustedRecovery(
+            this.env,
+            registry,
+            await identity(),
+            game_id,
+            confirmation_digest,
+            confirm,
+          ),
+        ),
     );
     this.server.registerTool(
       'publish_game',

@@ -254,7 +254,10 @@ test('verified Cloudflare transport uploads and validates real response identifi
         return new Response(failure === 'wrong-asset' ? 'wrong' : 'file-svg');
       throw new Error(`Unexpected request ${path}`);
     };
-    const provider = new CloudflareWorkerProvider('api-token', target, fetcher);
+    const provider = new CloudflareWorkerProvider('api-token', target, fetcher, {
+      maxWaitMs: 60,
+      initialDelayMs: 2,
+    });
     const call = () =>
       provider.publishVerified(
         store,

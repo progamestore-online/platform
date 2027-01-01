@@ -120,6 +120,7 @@ export interface ReleaseState extends ReleaseTarget {
   receipt: ReleaseReceipt | null;
   error: string | null;
   attemptId?: string | null;
+  leaseExpiresAt?: number | null;
   pendingEvidence?: ReleaseEvidence | null;
 }
 export interface ReleaseStore {
@@ -307,16 +308,39 @@ export class PublicAssetReadError extends Error {
   }
 }
 
+/** Runtime defaults are fixed; shorter values are injectable by in-process tests only. */
+export interface ReadbackTiming {
+  maxWaitMs: number;
+  initialDelayMs: number;
+}
+function readbackSignal(deadline?: number): AbortSignal {
+  const remaining = deadline === undefined ? 10_000 : Math.min(10_000, deadline - Date.now());
+  if (remaining <= 0) throw new Error('Readback deadline elapsed');
+  return AbortSignal.timeout(Math.ceil(remaining));
+}
+
 /** Provider transport used by the verified, fenced trusted publisher. */
 export class CloudflareWorkerProvider {
   private readonly credential: string;
   private readonly registered: RegisteredTarget;
   private readonly fetchFn: typeof fetch;
+  private readonly readbackTiming: ReadbackTiming;
   constructor(
     credential: string,
     registered: RegisteredTarget,
     fetchFn: typeof fetch = globalThis.fetch,
+    timing: ReadbackTiming = { maxWaitMs: 30_000, initialDelayMs: 250 },
   ) {
+    if (
+      !Number.isSafeInteger(timing.maxWaitMs) ||
+      timing.maxWaitMs < 1 ||
+      timing.maxWaitMs > 30_000 ||
+      !Number.isSafeInteger(timing.initialDelayMs) ||
+      timing.initialDelayMs < 1 ||
+      timing.initialDelayMs > 5_000
+    )
+      throw new Error('Invalid readback timing');
+    this.readbackTiming = { ...timing };
     this.credential = credential;
     this.registered = {
       ...registered,
@@ -421,7 +445,7 @@ export class CloudflareWorkerProvider {
   }
 
   /** Read current script settings or active version resources and route association before any upload. */
-  async verifyDeployedTarget(): Promise<boolean> {
+  async verifyDeployedTarget(deadline?: number): Promise<boolean> {
     const r = this.registered;
     try {
       if (!this.credential || !(await this.verifyTarget(r)).ok) return false;
@@ -429,7 +453,7 @@ export class CloudflareWorkerProvider {
         const response = await this.fetchFn(url, {
           headers: { Authorization: `Bearer ${this.credential}` },
           redirect: 'error',
-          signal: AbortSignal.timeout(10_000),
+          signal: readbackSignal(deadline),
         });
         if (!response.ok) throw new Error('Cloudflare preflight failed');
         const body: any = await response.json();
@@ -482,12 +506,15 @@ export class CloudflareWorkerProvider {
   }
 
   /** Independently verify the active Cloudflare deployment and public source marker. */
-  async verifyCurrentDeployment(evidence: {
-    versionId: string;
-    deploymentId: string;
-    routeId: string;
-    sha: string;
-  }): Promise<boolean> {
+  async verifyCurrentDeployment(
+    evidence: {
+      versionId: string;
+      deploymentId: string;
+      routeId: string;
+      sha: string;
+    },
+    deadline?: number,
+  ): Promise<boolean> {
     const r = this.registered;
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const route = /^([a-z][a-z0-9-]{0,46}[a-z0-9])\.progamestore\.online\/\*$/.exec(r.routePattern);
@@ -506,14 +533,14 @@ export class CloudflareWorkerProvider {
     )
       return false;
     try {
-      if (!(await this.verifyDeployedTarget())) return false;
+      if (!(await this.verifyDeployedTarget(deadline))) return false;
       const headers = { Authorization: `Bearer ${this.credential}` };
       const base = `https://api.cloudflare.com/client/v4/accounts/${r.accountId}/workers/scripts/${r.workerName}`;
       const get = async (url: string) => {
         const response = await this.fetchFn(url, {
           headers,
           redirect: 'error',
-          signal: AbortSignal.timeout(10_000),
+          signal: readbackSignal(deadline),
         });
         if (!response.ok) throw new Error('Cloudflare verification failed');
         const body = (await response.json()) as { success?: unknown; result?: unknown };
@@ -560,7 +587,7 @@ export class CloudflareWorkerProvider {
         {
           headers: { 'Cache-Control': 'no-cache' },
           redirect: 'error',
-          signal: AbortSignal.timeout(10_000),
+          signal: readbackSignal(deadline),
         },
       );
       if (!marker.ok || !marker.body) return false;
@@ -785,42 +812,54 @@ export class CloudflareWorkerProvider {
         }),
         'application/json',
       );
-      stage = 'DEPLOYMENT_READBACK';
-      if (
-        !(await this.verifyCurrentDeployment({
-          versionId,
-          deploymentId,
-          routeId: r.routeId,
-          sha: sourceSha,
-        }))
-      )
-        throw new Error('Deployment verification failed');
-      stage = 'PUBLIC_ASSET_READBACK';
-      const host = r.routePattern.slice(0, -2);
-      const response = await this.fetchFn(`https://${host}/${asset.path}`, {
-        headers: { 'Cache-Control': 'no-cache' },
-        redirect: 'error',
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!response.ok || !response.body) throw new ProviderPublishError(stage, response.status);
-      const reader = response.body.getReader();
-      let offset = 0;
+      // Cloudflare's edge may briefly serve the previous deployment after a
+      // successful activation. Poll only reads, never upload or activate again.
+      const deadline = Date.now() + this.readbackTiming.maxWaitMs;
+      let delay = this.readbackTiming.initialDelayMs;
       for (;;) {
-        const part = await reader.read();
-        if (part.done) break;
-        if (
-          offset + part.value.length > asset.bytes.length ||
-          (part.value as Uint8Array).some(
-            (byte: number, index: number) => byte !== asset.bytes[offset + index],
+        try {
+          stage = 'DEPLOYMENT_READBACK';
+          if (
+            !(await this.verifyCurrentDeployment(
+              { versionId, deploymentId, routeId: r.routeId, sha: sourceSha },
+              deadline,
+            ))
           )
-        ) {
-          await reader.cancel();
-          throw new Error('Public asset verification failed');
+            throw new ProviderPublishError(stage);
+          stage = 'PUBLIC_ASSET_READBACK';
+          const host = r.routePattern.slice(0, -2);
+          const response = await this.fetchFn(`https://${host}/${asset.path}`, {
+            headers: { 'Cache-Control': 'no-cache' },
+            redirect: 'error',
+            signal: readbackSignal(deadline),
+          });
+          if (!response.ok || !response.body)
+            throw new ProviderPublishError(stage, response.status);
+          const reader = response.body.getReader();
+          let offset = 0;
+          for (;;) {
+            const part = await reader.read();
+            if (part.done) break;
+            if (
+              offset + part.value.length > asset.bytes.length ||
+              (part.value as Uint8Array).some(
+                (byte: number, index: number) => byte !== asset.bytes[offset + index],
+              )
+            ) {
+              await reader.cancel();
+              throw new ProviderPublishError(stage);
+            }
+            offset += part.value.length;
+          }
+          if (offset !== asset.bytes.length || Date.now() > deadline)
+            throw new ProviderPublishError(stage);
+          return { versionId, deploymentId, routeId: r.routeId };
+        } catch (error) {
+          if (Date.now() + delay >= deadline) throw error;
+          await new Promise<void>((resolve) => setTimeout(resolve, delay));
+          delay = Math.min(delay * 2, 5_000);
         }
-        offset += part.value.length;
       }
-      if (offset !== asset.bytes.length) throw new Error('Public asset verification failed');
-      return { versionId, deploymentId, routeId: r.routeId };
     } catch (error) {
       if (error instanceof ProviderPublishError) throw error;
       throw new ProviderPublishError(stage);

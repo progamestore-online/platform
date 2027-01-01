@@ -11,6 +11,7 @@ import {
 } from './github.js';
 import { type GitHubCredentialEnv, githubToken } from './github-app.js';
 import type { Template } from './scaffold.js';
+import type { RecoveryEvidence } from './trusted-recovery.js';
 import type { ReleaseEvidence, ReleaseReceipt, ReleaseState } from './trusted-release.js';
 
 export interface GameRecord extends Record<string, string | null> {
@@ -81,6 +82,11 @@ export class GameRegistry extends DurableObject {
       ctx.storage.sql.exec('ALTER TABLE trusted_releases ADD COLUMN pending_evidence TEXT');
     if (!releaseColumns.some((column) => column.name === 'evidence'))
       ctx.storage.sql.exec('ALTER TABLE trusted_releases ADD COLUMN evidence TEXT');
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS trusted_release_abandonments (
+      attempt_id TEXT PRIMARY KEY, game_id TEXT NOT NULL, failed_sha TEXT NOT NULL,
+      owner_id TEXT NOT NULL, confirmation_digest TEXT NOT NULL, evidence TEXT NOT NULL,
+      abandoned_at TEXT NOT NULL
+    )`);
     ctx.storage.sql.exec(
       `CREATE TABLE IF NOT EXISTS mcp_audit (user_id TEXT NOT NULL, action TEXT NOT NULL, outcome TEXT NOT NULL, created_at TEXT NOT NULL)`,
     );
@@ -323,12 +329,13 @@ export class GameRegistry extends DurableObject {
         deployedAt: string | null;
         evidence: string | null;
         attemptId: string | null;
+        leaseExpiresAt: number | null;
         pendingEvidence: string | null;
         error: string | null;
       }>(
         `SELECT c.game_id AS gameId, c.owner_id AS ownerId, g.repo, c.template, c.repo_id AS repoId,
       COALESCE(r.phase, 'CREATED') AS phase, r.artifact_sha AS artifactSha,
-      r.deployment_id AS deploymentId, r.deployed_at AS deployedAt, r.evidence, r.attempt_id AS attemptId, r.pending_evidence AS pendingEvidence, r.error
+      r.deployment_id AS deploymentId, r.deployed_at AS deployedAt, r.evidence, r.attempt_id AS attemptId, r.lease_expires_at AS leaseExpiresAt, r.pending_evidence AS pendingEvidence, r.error
       FROM creations c JOIN games g ON g.id = c.game_id AND g.owner_id = c.owner_id
       LEFT JOIN trusted_releases r ON r.game_id = c.game_id
       WHERE c.game_id = ? AND c.owner_step IN ('done', 'already') AND c.repo_id IS NOT NULL`,
@@ -362,6 +369,17 @@ export class GameRegistry extends DurableObject {
     if (!target || target.ownerId !== ownerId) throw new Error('Release target not allowed');
     return this.ctx.storage.transactionSync(() => {
       const sql = this.ctx.storage.sql;
+      // An explicitly abandoned unpublished source can never be blindly retried.
+      if (
+        sql
+          .exec(
+            'SELECT attempt_id FROM trusted_release_abandonments WHERE game_id = ? AND failed_sha = ? LIMIT 1',
+            gameId,
+            sha,
+          )
+          .toArray().length
+      )
+        return { status: 'CONFLICT', existingPhase: 'ABANDONED' };
       const current = sql
         .exec<{
           phase: string;
@@ -547,6 +565,68 @@ export class GameRegistry extends DurableObject {
       )
       .toArray();
     if (!rows.length) throw new Error('STALE_ATTEMPT: Release state changed');
+  }
+
+  /** Exact owner-verified unpublished attempt CAS and immutable audit. No provider I/O. */
+  async abandonUnpublishedRelease(
+    evidence: RecoveryEvidence,
+    confirmationDigest: string,
+  ): Promise<void> {
+    const flags = this.env as { TRUSTED_PUBLISHER_ENABLED?: string; MCP_READ_ONLY?: string };
+    if (
+      flags.TRUSTED_PUBLISHER_ENABLED !== 'false' ||
+      flags.MCP_READ_ONLY === '1' ||
+      evidence.gameId !== 'jade-arena' ||
+      !evidence.ownerId ||
+      !/^[a-f0-9]{40}$/.test(evidence.failedSha) ||
+      !/^[0-9a-f-]{36}$/i.test(evidence.attemptId) ||
+      !/^sha256:[a-f0-9]{64}$/.test(confirmationDigest)
+    )
+      throw new Error('Recovery not allowed');
+    const encoded = JSON.stringify(evidence);
+    const hash = new Uint8Array(
+      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(encoded)),
+    );
+    if (
+      `sha256:${Array.from(hash, (b) => b.toString(16).padStart(2, '0')).join('')}` !==
+      confirmationDigest
+    )
+      throw new Error('Recovery confirmation mismatch');
+    if (evidence.gate.source === 'operator-attested') {
+      const observed = Date.parse(evidence.gate.observedAt ?? '');
+      if (!Number.isFinite(observed) || observed > Date.now() || Date.now() - observed > 5 * 60_000)
+        throw new Error('Recovery attestation expired');
+    } else if (evidence.gate.source !== 'app') throw new Error('Recovery gate unverified');
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const rows = sql
+        .exec(
+          `UPDATE trusted_releases SET phase = 'CREATED', artifact_sha = NULL, attempt_id = NULL, error = NULL
+        WHERE game_id = ? AND phase = 'RECOVERY_REQUIRED' AND attempt_id = ? AND artifact_sha = ?
+          AND pending_evidence IS NULL AND evidence IS NULL AND deployment_id IS NULL AND deployed_at IS NULL AND lease_expires_at IS NULL
+          AND error = 'Provider reconciliation required'
+          AND EXISTS (SELECT 1 FROM creations c JOIN games g ON g.id = c.game_id AND g.owner_id = c.owner_id WHERE c.game_id = trusted_releases.game_id AND c.owner_id = ? AND c.owner_step IN ('done','already') AND c.repo_id IS NOT NULL)
+        RETURNING game_id`,
+          evidence.gameId,
+          evidence.attemptId,
+          evidence.failedSha,
+          evidence.ownerId,
+        )
+        .toArray();
+      if (rows.length !== 1) throw new Error('Recovery state changed');
+      // A duplicate or failed audit insert rolls the CAS back in the same transaction.
+      sql
+        .exec(
+          `INSERT INTO trusted_release_abandonments(attempt_id,game_id,failed_sha,owner_id,confirmation_digest,evidence,abandoned_at) VALUES (?,?,?,?,?,?,datetime('now'))`,
+          evidence.attemptId,
+          evidence.gameId,
+          evidence.failedSha,
+          evidence.ownerId,
+          confirmationDigest,
+          encoded,
+        )
+        .toArray();
+    });
   }
 
   async addAudit(

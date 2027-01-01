@@ -13,6 +13,7 @@ import { verifyReleaseInvocation } from './trusted-oidc.js';
 import {
   CloudflareWorkerProvider,
   PublicAssetReadError,
+  type ReadbackTiming,
   type RegisteredTarget,
   type ReleaseEvidence,
   type ReleaseReceipt,
@@ -98,7 +99,7 @@ const registrationSchema = z.strictObject({
   proofPath: path.refine((p) => p !== 'pgs-build-id.txt'),
   target: targetSchema,
 });
-type Registration = z.infer<typeof registrationSchema>;
+export type Registration = z.infer<typeof registrationSchema>;
 const requestSchema = z.strictObject({
   gameId,
   sourceSha: sha,
@@ -136,7 +137,7 @@ const json = (status: number, body: unknown) =>
   });
 
 /** Registration is platform-operator configuration, not a repo file or HTTP request field. */
-function loadRegistration(config: PublisherConfig, id: string): Registration | null {
+export function loadRegistration(config: PublisherConfig, id: string): Registration | null {
   try {
     const raw = config.TRUSTED_PUBLISHER_REGISTRATIONS;
     if (!raw || raw.length > 65536) return null;
@@ -215,7 +216,7 @@ async function currentMain(repo: string, token: string, expected: string, fetche
 
 /** A successful overall run alone is not proof that the reviewed build and test
  * steps ran. Authenticate the source workflow blob and required job/step results. */
-async function verifyCompletedBuild(
+export async function verifyCompletedBuild(
   repo: string,
   token: string,
   request: z.infer<typeof requestSchema>,
@@ -302,6 +303,7 @@ export async function handleTrustedPublisher(
   config: PublisherConfig,
   registry: PublisherRegistry,
   fetcher: typeof fetch = fetch,
+  readbackTiming?: ReadbackTiming,
 ): Promise<Response> {
   if (config.TRUSTED_PUBLISHER_ENABLED !== 'true' || config.MCP_READ_ONLY === '1')
     return json(503, { error: 'Trusted publisher is disabled' });
@@ -407,6 +409,7 @@ export async function handleTrustedPublisher(
       config.TRUSTED_PUBLISHER_CF_TOKEN,
       registration.target satisfies RegisteredTarget,
       fetcher,
+      readbackTiming,
     );
     if (pathname === '/release/status') {
       stage = 'STATUS_READBACK';
