@@ -34,6 +34,36 @@ export async function extractArtifact(
   _policy: ArtifactPolicy,
   expandedLimit = 50 * 1024 * 1024,
 ): Promise<Map<string, Uint8Array>> {
+  return extractArchive(zipBuffer, expandedLimit, (name) =>
+    /\.(js|mjs|cjs|ts|json|html|css|wasm|txt|map|svg|webp|png|jpe?g|gif|ico|avif|woff2?|ttf|otf|glb|webmanifest)$/i.test(
+      name,
+    ),
+  );
+}
+
+/** Dormant multipart pipeline only. The small live path above retains its
+ * original allowlist and limits; each new shard is independently bounded. */
+export async function extractMultipartShard(
+  zipBuffer: ArrayBuffer,
+): Promise<Map<string, Uint8Array>> {
+  if (zipBuffer.byteLength > 4 * 1024 * 1024) throw new Error('Invalid artifact archive');
+  return extractArchive(
+    zipBuffer,
+    12 * 1024 * 1024,
+    (name) =>
+      /^(modules|assets)\/[A-Za-z0-9_./-]{1,240}$/.test(name) &&
+      (/\.(js|mjs|json|html|css|wasm|txt|map|svg|webp|png|jpe?g|gif|ico|avif|woff2?|ttf|otf|glb|webmanifest)$/i.test(
+        name,
+      ) ||
+        (name.startsWith('assets/') && /\.(mp3|bin)$/i.test(name))),
+  );
+}
+
+async function extractArchive(
+  zipBuffer: ArrayBuffer,
+  expandedLimit: number,
+  allowedName: (name: string) => boolean,
+): Promise<Map<string, Uint8Array>> {
   const bytes = new Uint8Array(zipBuffer);
   const view = new DataView(zipBuffer);
   const bad = (): never => {
@@ -84,9 +114,7 @@ export async function extractArtifact(
       name.startsWith('/') ||
       name.includes('\\') ||
       name.split('/').some((part) => !part || part === '.' || part === '..') ||
-      !/\.(js|mjs|cjs|ts|json|html|css|wasm|txt|map|svg|webp|png|jpe?g|gif|ico|avif|woff2?|ttf|otf|glb|webmanifest)$/i.test(
-        name,
-      ) ||
+      !allowedName(name) ||
       result.has(name)
     )
       return bad();
