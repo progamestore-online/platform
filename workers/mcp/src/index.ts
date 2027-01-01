@@ -5,7 +5,14 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { McpAgent } from 'agents/mcp';
 import { z } from 'zod';
 import authHandler, { refuseRevokedGrant } from './auth-handler.js';
-import { communityPath, handleCommunity } from './community.js';
+import {
+  type CommunityOptions,
+  communityPath,
+  handleCommunity,
+  influencaCommunityStatus,
+  publishInfluencaPost,
+  removeInfluencaPost,
+} from './community.js';
 import { creationStatus } from './creation.js';
 import { githubToken } from './github-app.js';
 import { withBoundedBody, withOriginPolicy, withRateLimits } from './guards.js';
@@ -401,16 +408,34 @@ const provider = new OAuthProvider({
   accessTokenTTL: MCP_ACCESS_TOKEN_TTL_SECONDS,
   allowPlainPKCE: false,
 });
+
+function communityOptions(env: Env): CommunityOptions {
+  const registry = env.GAME_REGISTRY.getByName('games');
+  return {
+    writers: env.COMMUNITY_WRITERS,
+    disabled: env.MCP_READ_ONLY === '1',
+    game: async (id) => (await listGames(registry)).find((game) => game.id === id) ?? null,
+    storage: env.COMMUNITY_FEED.getByName('posts'),
+  };
+}
+
+// A named service binding authorizes Influenca only, independently of HTTP publishers.
+export class InfluencaCommunity extends WorkerEntrypoint<Env> {
+  status() {
+    return influencaCommunityStatus(communityOptions(this.env));
+  }
+
+  publish(entry: unknown) {
+    return publishInfluencaPost(entry, communityOptions(this.env));
+  }
+
+  remove(sourceId: unknown) {
+    return removeInfluencaPost(sourceId, communityOptions(this.env));
+  }
+}
+
 const communityFetch = withRateLimits<Env>(
-  withBoundedBody<Env>((request, env) => {
-    const registry = env.GAME_REGISTRY.getByName('games');
-    return handleCommunity(request, {
-      writers: env.COMMUNITY_WRITERS,
-      disabled: env.MCP_READ_ONLY === '1',
-      game: async (id) => (await listGames(registry)).find((game) => game.id === id) ?? null,
-      storage: env.COMMUNITY_FEED.getByName('posts'),
-    });
-  }),
+  withBoundedBody<Env>((request, env) => handleCommunity(request, communityOptions(env))),
 );
 
 const mcpFetch = withOriginPolicy<Env>(

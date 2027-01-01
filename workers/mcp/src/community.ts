@@ -21,6 +21,8 @@ const postInput = z
     previewPath: path.optional(),
   })
   .strict();
+const influencaInput = postInput.omit({ path: true });
+const influencaGame = 'influenca';
 
 export const communityPath = '/v1/community/posts';
 export type ShareInput = z.infer<typeof postInput>;
@@ -42,11 +44,63 @@ export interface CommunityStorage {
   remove(game: string, id: string): Promise<void>;
 }
 
-interface CommunityOptions {
+export interface CommunityOptions {
   writers?: string;
   disabled?: boolean;
   game(id: string): Promise<{ name: string; state: string } | null>;
   storage: CommunityStorage;
+}
+
+export type CommunityWriteResult = { ok: true } | { ok: false; retry: boolean };
+
+async function registeredGame(options: CommunityOptions, game: string) {
+  const record = await options.game(game);
+  return record && ['ready', 'published', 'unknown'].includes(record.state) ? record : null;
+}
+
+export async function influencaCommunityStatus(
+  options: CommunityOptions,
+): Promise<{ ok: boolean }> {
+  if (options.disabled) return { ok: false };
+  try {
+    return { ok: Boolean(await registeredGame(options, influencaGame)) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+async function writeFromInfluenca(
+  options: CommunityOptions,
+  write: (gameName: string) => Promise<unknown>,
+): Promise<CommunityWriteResult> {
+  if (options.disabled) return { ok: false, retry: true };
+  try {
+    const record = await registeredGame(options, influencaGame);
+    if (!record) return { ok: false, retry: false };
+    await write(record.name);
+    return { ok: true };
+  } catch {
+    return { ok: false, retry: true };
+  }
+}
+
+export async function publishInfluencaPost(
+  entry: unknown,
+  options: CommunityOptions,
+): Promise<CommunityWriteResult> {
+  const parsed = influencaInput.safeParse(entry);
+  if (!parsed.success) return { ok: false, retry: false };
+  const post = { ...parsed.data, path: `/?post=${parsed.data.sourceId}` };
+  // The storage's tombstone also acknowledges delayed retries without republishing.
+  return writeFromInfluenca(options, (name) => options.storage.add(influencaGame, name, post));
+}
+
+export async function removeInfluencaPost(
+  id: unknown,
+  options: CommunityOptions,
+): Promise<CommunityWriteResult> {
+  if (typeof id !== 'string' || !sourceId.test(id)) return { ok: false, retry: false };
+  return writeFromInfluenca(options, () => options.storage.remove(influencaGame, id));
 }
 
 function response(value: unknown, status = 200, publicRead = false) {
@@ -116,8 +170,8 @@ export async function handleCommunity(request: Request, options: CommunityOption
     return response({ error: 'Game publisher authorization required' }, 403);
   }
   try {
-    const record = await options.game(game);
-    if (!record || !['ready', 'published', 'unknown'].includes(record.state)) {
+    const record = await registeredGame(options, game);
+    if (!record) {
       return response({ error: 'Game is not registered' }, 403);
     }
     if (request.method === 'DELETE') {
