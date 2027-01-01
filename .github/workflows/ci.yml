@@ -27,6 +27,6 @@ jobs:
       - run: pnpm --filter @progamestore/cli test
       - run: pnpm lint
       - run: pnpm lint:design-system
-      - run: node --test scripts/workflow-schedules.test.mjs
+      - run: node --test scripts/*.test.mjs
       - run: node --test sites/storefront/build.test.cjs
       - run: pnpm -r typecheck

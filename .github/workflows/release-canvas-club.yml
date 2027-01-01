@@ -1,19 +1,31 @@
 name: Release Canvas Club
 on:
   workflow_dispatch:
+    inputs:
+      rehearse:
+        description: Verify the release bundle without deploying
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - '.github/workflows/release-canvas-club.yml'
+      - 'releases/canvas-club/**'
+      - 'scripts/worker-release-*'
   schedule:
     - cron: '11,26,41,56 * * * *'
 permissions:
   contents: read
 concurrency:
-  group: pgs-release-canvas-club
+  group: ${{ github.event_name == 'pull_request' && format('pgs-rehearse-canvas-club-pr-{0}', github.event.pull_request.number) || (inputs.rehearse && 'pgs-rehearse-canvas-club') || 'pgs-release-canvas-club' }}
   cancel-in-progress: false
 
 jobs:
   source:
     if: >-
-      github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' || vars.PGS_CANVAS_AUTO_RELEASE == 'true')
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'workflow_dispatch' && inputs.rehearse) ||
+      (github.ref == 'refs/heads/main' &&
+       (github.event_name == 'workflow_dispatch' || vars.PGS_CANVAS_AUTO_RELEASE == 'true'))
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.head.outputs.sha }}
@@ -21,10 +33,16 @@ jobs:
     steps:
       - name: Resolve registered source and live build
         id: head
+        env:
+          REHEARSE: ${{ github.event_name == 'pull_request' || inputs.rehearse == true }}
         run: |
           sha=$(git ls-remote https://github.com/progamestore-online/canvas-club.git refs/heads/main | cut -f1)
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if [[ "$REHEARSE" == 'true' ]]; then
+            echo 'release=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           live=$(curl -fsS --max-time 10 "https://canvas-club.progamestore.online/pgs-build-id.txt?sha=$sha" || true)
           if [[ "$live" != "$sha" ]]; then echo "release=true" >> "$GITHUB_OUTPUT"; fi
 
@@ -61,8 +79,34 @@ jobs:
           if-no-files-found: error
           retention-days: 2
 
-  publish:
+  preflight:
     needs: [source, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: canvas-club-${{ needs.source.outputs.sha }}
+          path: releases/canvas-club/artifact
+      - name: Check the exact bundle with the platform Worker config
+        env:
+          SOURCE_SHA: ${{ needs.source.outputs.sha }}
+        run: |
+          node --test scripts/worker-release-receipt.test.mjs
+          test "$(cat releases/canvas-club/artifact/assets/pgs-build-id.txt)" = "$SOURCE_SHA"
+          npm exec --yes --package wrangler@4.177.0 -- wrangler versions upload --dry-run --config releases/canvas-club/wrangler.jsonc
+
+  publish:
+    needs: [source, preflight]
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && inputs.rehearse == false))
     runs-on: ubuntu-latest
     environment: canvas-club-production
     steps:
@@ -76,6 +120,8 @@ jobs:
         with:
           name: canvas-club-${{ needs.source.outputs.sha }}
           path: releases/canvas-club/artifact
+      - name: Install the pinned release tool without a deployment credential
+        run: npm install --prefix "$RUNNER_TEMP/canvas-release-tools" --no-audit --no-fund --ignore-scripts wrangler@4.177.0
       - name: Check release is still current
         id: current
         env:
@@ -87,6 +133,7 @@ jobs:
           if [[ "$head" == "$SOURCE_SHA" ]]; then echo 'publish=true' >> "$GITHUB_OUTPUT"; fi
       - name: Publish registered Cloudflare Worker
         if: steps.current.outputs.publish == 'true'
+        id: deploy
         env:
           SOURCE_SHA: ${{ needs.source.outputs.sha }}
           CLOUDFLARE_ACCOUNT_ID: c1089bfcc43c1c6c2aa89e584e86f0bc
@@ -97,11 +144,18 @@ jobs:
             exit 1
           fi
           config=releases/canvas-club/wrangler.jsonc
+          wrangler="$RUNNER_TEMP/canvas-release-tools/node_modules/.bin/wrangler"
           tag="${SOURCE_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          npm exec --yes --package wrangler@4.177.0 -- wrangler versions upload --config "$config" --tag "$tag"
-          npm exec --yes --package wrangler@4.177.0 -- wrangler versions deploy --config "$config" --version-tag "$tag" --yes
+          WRANGLER_OUTPUT_FILE_PATH="$RUNNER_TEMP/canvas-version.jsonl" "$wrangler" versions upload --config "$config" --tag "$tag" --keep-vars
+          version=$(node scripts/worker-release-receipt.mjs uploaded "$RUNNER_TEMP/canvas-version.jsonl" procanvas-club)
+          head=$(git ls-remote https://github.com/progamestore-online/canvas-club.git refs/heads/main | cut -f1)
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$head" != "$SOURCE_SHA" ]]; then exit 0; fi
+          WRANGLER_OUTPUT_FILE_PATH="$RUNNER_TEMP/canvas-deployment.jsonl" "$wrangler" versions deploy --config "$config" "$version@100" --yes
+          echo 'complete=true' >> "$GITHUB_OUTPUT"
       - name: Verify publicly served commit
-        if: steps.current.outputs.publish == 'true'
+        id: verify
+        if: steps.deploy.outputs.complete == 'true'
         env:
           SOURCE_SHA: ${{ needs.source.outputs.sha }}
         run: |
@@ -109,8 +163,22 @@ jobs:
             if curl -fsS --max-time 5 -o /dev/null https://canvas-club.progamestore.online/ &&
               [[ "$(curl -fsS --max-time 5 "https://canvas-club.progamestore.online/pgs-build-id.txt?sha=$SOURCE_SHA" || true)" == "$SOURCE_SHA" ]]; then
               echo "Canvas Club is serving $SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+              echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             sleep 5
           done
           exit 1
+      - name: Record verified release
+        if: steps.verify.outputs.sha != ''
+        env:
+          VERIFIED_SHA: ${{ steps.verify.outputs.sha }}
+        run: |
+          node scripts/worker-release-receipt.mjs verified "$RUNNER_TEMP/canvas-version.jsonl" "$RUNNER_TEMP/canvas-deployment.jsonl" procanvas-club "$VERIFIED_SHA" https://canvas-club.progamestore.online/ > "$RUNNER_TEMP/canvas-release-receipt.json"
+      - uses: actions/upload-artifact@v4
+        if: steps.verify.outputs.sha != ''
+        with:
+          name: canvas-club-release-receipt-${{ steps.verify.outputs.sha }}
+          path: ${{ runner.temp }}/canvas-release-receipt.json
+          if-no-files-found: error
+          retention-days: 90
