@@ -232,7 +232,10 @@ export async function verifyCompletedBuild(
   repo: string,
   token: string,
   request: z.infer<typeof requestSchema>,
-  registration: Registration,
+  registration: Pick<
+    Registration,
+    'buildWorkflowPath' | 'buildWorkflowBlobSha' | 'buildJobName' | 'buildRequiredSteps'
+  >,
   fetcher: typeof fetch,
 ): Promise<boolean> {
   const file = await releaseRead(
