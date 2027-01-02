@@ -182,7 +182,7 @@ test('curated listing skips more than 100 newer unapproved records', async () =>
   const visible = await store.put(input, capability, intent);
   for (let i = 0; i < 101; i++)
     await store.put(input, capability, (i + 1).toString(16).padStart(64, '0'));
-  const approved = new CuratedCommunityStore(storage, sources, id => id === visible, () => 1000);
-  assert.deepEqual(approved.listPage().posts.map(post => post.id), [visible]);
+  const approved = new CuratedCommunityStore(storage, sources, (id) => id === visible, () => 1000);
+  assert.deepEqual(approved.listPage().posts.map((post) => post.id), [visible]);
   assert.equal(approved.listPage().next, null);
 });

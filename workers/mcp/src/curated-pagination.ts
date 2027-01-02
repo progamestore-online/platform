@@ -17,8 +17,7 @@ export function pageCuratedRows<Row extends { scan_id: number }, Post>(
       cursor = row.scan_id;
       const post = resolve(row);
       if (post !== null) posts.push(post);
-      if (posts.length === batchSize)
-        return { posts, next: i + 1 < rows.length ? cursor : null };
+      if (posts.length === batchSize) return { posts, next: i + 1 < rows.length ? cursor : null };
     }
     if (rows.length <= batchSize) return { posts, next: null };
   }

@@ -1,10 +1,10 @@
 // Curated storage is inert until a trusted ingress and approval provider are wired.
 import { z } from 'zod';
-import { pageCuratedRows } from './curated-pagination.js';
 import {
   type MemeManifest,
   resolveMemeRecipe,
 } from '../../../packages/games-sdk/src/meme-recipe.js';
+import { pageCuratedRows } from './curated-pagination.js';
 
 type Storage = Pick<DurableObjectStorage, 'sql' | 'transactionSync'>;
 export type CuratedManifest = Record<
