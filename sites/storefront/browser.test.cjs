@@ -41,7 +41,7 @@ for (const width of [375, 1280]) {
     const page = await browser.newPage({ viewport: { width, height: 800 }, colorScheme: 'light' });
     const base = `http://127.0.0.1:${server.address().port}`;
     await page.goto(base);
-    assert.equal(await page.locator('.game-card:visible').count(), 4);
+    assert.equal(await page.locator('.game-card:visible').count(), 5);
     await page.locator('#game-search').fill('k-pop');
     assert.deepEqual(await page.locator('.game-card:visible .game-title').allTextContents(), [
       'K-pop World Pro',
@@ -51,6 +51,7 @@ for (const width of [375, 1280]) {
     await page.locator('[data-category="simulation"].filter-btn').click();
     assert.deepEqual(await page.locator('.game-card:visible .game-title').allTextContents(), [
       'K-pop World Pro',
+      'Pop World',
     ]);
     await page.locator('[data-category="all"].filter-btn').click();
     await page.locator('#game-search').fill('pon');
