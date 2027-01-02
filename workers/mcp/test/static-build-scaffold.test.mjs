@@ -37,6 +37,8 @@ const game = 'synthetic-static',
   pin = 'b'.repeat(40),
   base = `/_pgs/r/${sha}/`;
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const pythonAvailable = spawnSync('python3', ['-I', '-c', 'import sys'], { stdio: 'ignore' }).status === 0;
+const requiresPython = { skip: pythonAvailable ? false : 'python3 is unavailable' };
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'pgs-static-draft-'));
   const files = renderStaticCreationDraft(game, 'Synthetic <Game>', pin);
@@ -134,7 +136,7 @@ test('reviewed static workflow names/pins and release OIDC draft separate from s
   assert.throws(() => renderStaticCreationDraft('meme-garden', 'bad', pin));
 });
 
-test('dependency-free starter builds and tests executable generation-scoped resources; audited packaging real proof bytes and no modules', async () => {
+test('dependency-free starter builds and tests executable generation-scoped resources; audited packaging real proof bytes and no modules', requiresPython, async () => {
   const f = await fixture();
   try {
     assert.ok(f.files[staticBuildWorkflowPath]);
@@ -181,7 +183,7 @@ test('dependency-free starter builds and tests executable generation-scoped reso
   }
 });
 
-test('audited packaging refuses stale/unpinned/external or duplicate attrs, unsafe PWA, SW registration, modules, links, proof injection', async () => {
+test('audited packaging refuses stale/unpinned/external or duplicate attrs, unsafe PWA, SW registration, modules, links, proof injection', requiresPython, async () => {
   const cases = [
     (f) => modify(f, 'index.html', (s) => s.replace(`${base}app.js`, '/app.js')),
     (f) =>
@@ -224,7 +226,7 @@ test('audited packaging refuses stale/unpinned/external or duplicate attrs, unsa
   }
 });
 
-test('version-pinned startup smoke observes actual local HTTP path and fails unpinned generation access', async () => {
+test('version-pinned startup smoke observes actual local HTTP path and fails unpinned generation access', requiresPython, async () => {
   const f = await fixture();
   try {
     build(f);
@@ -260,7 +262,7 @@ print(html)
   }
 });
 
-test('isolated raw ZIP extraction verifies actual digest and rejects hidden arbitrary paths/modules before packaging', async () => {
+test('isolated raw ZIP extraction verifies actual digest and rejects hidden arbitrary paths/modules before packaging', requiresPython, async () => {
   for (const mode of ['traversal', 'module', 'tamper']) {
     const f = await fixture();
     try {

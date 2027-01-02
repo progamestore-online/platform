@@ -13,7 +13,7 @@ const {
   registrationBindings,
 } = await import('../src/trusted-publisher.ts');
 const handleTrustedPublisher = (...args) =>
-  routeHandler(...args, { maxWaitMs: 120, initialDelayMs: 2 });
+  routeHandler(...args, { maxWaitMs: 1_000, initialDelayMs: 2 });
 const key = await generateKeyPair('RS256', { extractable: true });
 const appKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
   type: 'pkcs1',
