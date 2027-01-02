@@ -2,8 +2,11 @@ import { DurableObject } from 'cloudflare:workers';
 import { AssetCatalogue } from './asset-catalogue.js';
 import type { CommunityPost, CommunityStorage, ShareInput } from './community.js';
 import { publicCommunityUrl } from './community-route.js';
+import { CuratedCommunityStore, type CuratedManifest } from './curated-community.js';
 import type { Env } from './tools/registration.js';
 
+// No production presets or record approval provider have been authorized.
+const APPROVED_SOURCES: CuratedManifest = {};
 const pageSize = 24;
 
 type Entry = {
@@ -40,8 +43,10 @@ function publicPost(entry: Entry): CommunityPost {
 }
 
 export class CommunityFeed extends DurableObject implements CommunityStorage {
+  private readonly curated: CuratedCommunityStore;
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
+    this.curated = new CuratedCommunityStore(ctx.storage, APPROVED_SOURCES, () => false);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS community_posts (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       game TEXT NOT NULL, game_name TEXT NOT NULL, source_id TEXT NOT NULL,
@@ -51,6 +56,23 @@ export class CommunityFeed extends DurableObject implements CommunityStorage {
     );
     CREATE INDEX IF NOT EXISTS community_game ON community_posts (removed, game, id);
     CREATE INDEX IF NOT EXISTS community_topic ON community_posts (removed, topic, id);`);
+  }
+
+  // There is no authenticated curated ingress yet. Do not accept writes until one exists.
+  async fetch(request: Request): Promise<Response> {
+    const path = new URL(request.url).pathname;
+    const headers = { 'Cache-Control': 'no-store' };
+    if (request.method === 'GET' && path === '/curated/list')
+      return Response.json({ posts: this.curated.list() }, { headers });
+    if (request.method === 'GET' && path.startsWith('/curated/detail/')) {
+      const post = this.curated.detail(path.slice('/curated/detail/'.length));
+      return post
+        ? Response.json({ post }, { headers })
+        : Response.json({ error: 'Post unavailable' }, { status: 404, headers });
+    }
+    if (path === '/curated/publish' || path === '/curated/remove')
+      return Response.json({ error: 'Curated ingress unavailable' }, { status: 503, headers });
+    return Response.json({ error: 'Not found' }, { status: 404, headers });
   }
 
   // Dedicated logical object in the existing namespace, never posts
