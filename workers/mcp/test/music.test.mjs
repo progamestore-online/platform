@@ -81,8 +81,14 @@ test('list route returns catalogue and filters by mood', async () => {
   assert.equal(listMusicClips('CHILL')[0].id, 'chill-garden-rain');
   assert.equal(listMusicClips('aggressive').length, 5);
   assert.equal(musicClips.length, 25);
-  assert.deepEqual(listMusicClips('city-pop').map((clip) => clip.id), ['kpop-seoul-city-lights']);
-  assert.deepEqual(listMusicClips('festival').map((clip) => clip.id), ['kpop-festival-skyline']);
+  assert.deepEqual(
+    listMusicClips('city-pop').map((clip) => clip.id),
+    ['kpop-seoul-city-lights'],
+  );
+  assert.deepEqual(
+    listMusicClips('festival').map((clip) => clip.id),
+    ['kpop-festival-skyline'],
+  );
   assert.equal(listMusicClips('lofi').length, 2);
   assert.equal(handleMusic(new Request(`${base}/v1/music/clips?mood=Bad_Mood`)).status, 400);
   assert.equal(handleMusic(new Request(`${base}/v1/music/clips?x=1`)).status, 400);
