@@ -65,9 +65,15 @@ test('list route returns catalogue and filters by mood', async () => {
       'kpop-mirrorball-funk',
       'kpop-paper-stars',
       'kpop-diamond-mode',
+      'kpop-venom-heels',
+      'kpop-blackout-drill',
+      'kpop-bassline-riot',
+      'kpop-midnight-overdrive',
+      'kpop-chrome-rebellion',
     ],
   );
   assert.equal(listMusicClips('CHILL')[0].id, 'chill-garden-rain');
+  assert.equal(listMusicClips('aggressive').length, 5);
   assert.equal(handleMusic(new Request(`${base}/v1/music/clips?mood=Bad_Mood`)).status, 400);
   assert.equal(handleMusic(new Request(`${base}/v1/music/clips?x=1`)).status, 400);
 });
