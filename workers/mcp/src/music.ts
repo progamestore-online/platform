@@ -1,5 +1,6 @@
 import { type MusicClip, musicCatalogueVersion, musicClips } from './music-catalogue.js';
 import { musicClipData } from './music-clips.js';
+import { musicClipDataV4 } from './music-clips-v4.js';
 
 /**
  * PGS Music Library: one licensed catalogue for every game.
@@ -30,7 +31,7 @@ export function listMusicClips(mood?: string): MusicClip[] {
 }
 
 export function decodeMusicClip(id: string): Uint8Array | null {
-  const encoded = musicClipData[id];
+  const encoded = musicClipData[id] ?? musicClipDataV4[id];
   if (!encoded) return null;
   const binary = atob(encoded);
   const bytes = new Uint8Array(binary.length);
