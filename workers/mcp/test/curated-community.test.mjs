@@ -176,3 +176,13 @@ test('route templates are not returned as exact routes', async () => {
   sources.influenca.detailRoute = '/?drawing={id}';
   assert.equal(store.detail(id).sourceRoute, undefined);
 });
+
+test('curated listing skips more than 100 newer unapproved records', async () => {
+  const { store, storage, sources } = fixture();
+  const visible = await store.put(input, capability, intent);
+  for (let i = 0; i < 101; i++)
+    await store.put(input, capability, (i + 1).toString(16).padStart(64, '0'));
+  const approved = new CuratedCommunityStore(storage, sources, id => id === visible, () => 1000);
+  assert.deepEqual(approved.listPage().posts.map(post => post.id), [visible]);
+  assert.equal(approved.listPage().next, null);
+});

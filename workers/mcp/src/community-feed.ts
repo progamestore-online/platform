@@ -71,10 +71,16 @@ export class CommunityFeed extends DurableObject implements CommunityStorage {
 
   // There is no authenticated curated ingress yet. Do not accept writes until one exists.
   async fetch(request: Request): Promise<Response> {
-    const path = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const path = url.pathname;
     const headers = { 'Cache-Control': 'no-store' };
-    if (request.method === 'GET' && path === '/curated/list')
-      return Response.json({ posts: this.curated.list() }, { headers });
+    if (request.method === 'GET' && path === '/curated/list') {
+      const raw = url.searchParams.get('before');
+      const before = raw === null ? undefined : Number(raw);
+      if (raw !== null && (!/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(before)))
+        return Response.json({ error: 'Invalid cursor' }, { status: 400, headers });
+      return Response.json(this.curated.listPage(before), { headers });
+    }
     if (request.method === 'GET' && path.startsWith('/curated/detail/')) {
       const post = this.curated.detail(path.slice('/curated/detail/'.length));
       return post

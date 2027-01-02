@@ -1,5 +1,6 @@
 // Curated storage is inert until a trusted ingress and approval provider are wired.
 import { z } from 'zod';
+import { pageCuratedRows } from './curated-pagination.js';
 import {
   type MemeManifest,
   resolveMemeRecipe,
@@ -144,7 +145,10 @@ export class CuratedCommunityStore {
     const row = this.storage.sql
       .exec<Row>('SELECT * FROM curated_entries_v1 WHERE source_id = ?', parsed.data)
       .toArray()[0];
-    if (!row || row.removed || row.expires_at <= this.clock()) return null;
+    return row ? this.resolveRow(row) : null;
+  }
+  private resolveRow(row: Row) {
+    if (row.removed || row.expires_at <= this.clock()) return null;
     try {
       const data = inputSchema.parse(JSON.parse(row.payload));
       const preset = Object.hasOwn(this.manifest, data.source)
@@ -175,11 +179,23 @@ export class CuratedCommunityStore {
       return null;
     }
   }
+  listPage(before?: number) {
+    const now = this.clock();
+    return pageCuratedRows(
+      before,
+      (cursor, limit) =>
+        this.storage.sql
+          .exec<Row & { scan_id: number }>(
+            `SELECT rowid AS scan_id, * FROM curated_entries_v1
+             WHERE removed = 0 AND expires_at > ?${cursor === undefined ? '' : ' AND rowid < ?'}
+             ORDER BY rowid DESC LIMIT ?`,
+            ...(cursor === undefined ? [now, limit] : [now, cursor, limit]),
+          )
+          .toArray(),
+      (row) => this.resolveRow(row),
+    );
+  }
   list() {
-    return this.storage.sql
-      .exec<Row>('SELECT * FROM curated_entries_v1 WHERE removed = 0 ORDER BY rowid DESC LIMIT 100')
-      .toArray()
-      .map((row) => this.detail(row.source_id))
-      .filter((item) => item !== null);
+    return this.listPage().posts;
   }
 }
