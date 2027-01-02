@@ -2,7 +2,7 @@
 
 Shared React UI and hooks for ProGameStore games.
 
-Version 0.2.3 includes GameShell safe-area layout improvements (#38) and the installed-PWA status bar (#41).
+Version 0.3.0 adds the PGS Music Library (`listMusicClips`, `musicClipUrl`, `useMusic`). Version 0.2.3 includes GameShell safe-area layout improvements (#38) and the installed-PWA status bar (#41).
 
 ```sh
 npm install @progamestore/games react@^19
@@ -76,3 +76,22 @@ if (page.status === 'ok') {
 The client reads only `https://mcp.progamestore.online/v1/assets`, without cookies, authorization, an arbitrary endpoint override, or a redirect. It requires an exact asset ID, revision and recomputed SHA-256 manifest digest, validates the complete v1 public geometry, and rejects private owner identifiers, unsupported content and excessive responses. The only offline fallback is the same previously verified pin on a transient transport/server failure, in a 12-entry / 2 MiB in-memory cache for at most 24 hours. Explicit missing/disabled or forbidden responses and integrity failures invalidate the client cache and outstanding reads, so no other cached pin masks a possible policy change. `clearCache()` prevents even an existing in-flight read from repopulating an abandoned cache. Retired assets are excluded from discovery, but their immutable exact published revisions remain readable when allowed by the platform.
 
 The game controls local placement, animation, physics, entitlement and rendering. Keep the `SharedAssetPin` exactly as published; never auto-upgrade saved looks, posts or placed objects to a newer revision. Existing game-local assets and private authoring drafts remain unchanged. See [the platform pilot contract](../../docs/shared-asset-consumer-pilot.md) for the server-only Venue Studio authoring boundary and adoption requirements. No SDK publish method or client credential exists.
+
+## Background music (PGS Music Library)
+
+One licensed catalogue for every game; games store only a clip id, never audio.
+
+```tsx
+import { listMusicClips, useMusic } from '@progamestore/games';
+
+const clips = await listMusicClips({ mood: 'k-pop' }); // licence + credit per clip
+
+function Player() {
+  const music = useMusic(); // inside GameShell; muted by default
+  return <button onClick={() => { if (music.muted) music.toggle(); music.play(clips[0].id); }}>Play</button>;
+}
+```
+
+`useMusic()` is built on `useSound()`, so the platform mute toggle stops playback
+(AUDIO_MUTE_POLICY). Start playback from a user gesture; one clip loops at a time.
+Surface each clip's `credit` in your credits view.

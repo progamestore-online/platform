@@ -35,6 +35,7 @@ import { githubToken } from './github-app.js';
 import { withBoundedBody, withOriginPolicy, withRateLimits } from './guards.js';
 import { whoami } from './identity.js';
 import { confirmLegacyAdoption, inspectLegacyAdoption } from './legacy-adoption.js';
+import { handleMusic, musicClipsPath } from './music.js';
 import { MCP_ACCESS_TOKEN_TTL_SECONDS } from './oauth-config.js';
 import { publicInventory } from './public-inventory.js';
 import { requireCreator, requireGameOwner, requireWritePermission } from './safety.js';
@@ -681,6 +682,7 @@ const communityFetch = withRateLimits<Env>(
 const assetCatalogueFetch = withRateLimits<Env>(
   withBoundedBody<Env>((request, env) => handleAssetCatalogue(request, assetPilotOptions(env))),
 );
+const musicFetch = withRateLimits<Env>((request) => handleMusic(request));
 
 const mcpFetch = withOriginPolicy<Env>(
   withRateLimits<Env>(
@@ -707,7 +709,9 @@ export default {
         ? communityFetch
         : path === assetCataloguePath
           ? assetCatalogueFetch
-          : mcpFetch
+          : path === musicClipsPath || path.startsWith(`${musicClipsPath}/`)
+            ? musicFetch
+            : mcpFetch
     )(request, env, ctx);
   },
 };

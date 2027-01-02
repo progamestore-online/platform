@@ -63,6 +63,14 @@ export {
   type ResolvedMemeRecipe,
   resolveMemeRecipe,
 } from './meme-recipe.js';
+export {
+  listMusicClips,
+  type MusicClip,
+  type MusicFilter,
+  musicClipUrl,
+  type UseMusicResult,
+  useMusic,
+} from './music.js';
 export { useSound } from './SoundContext.js';
 export { type User, useAuth } from './useAuth.js';
 export { useGameSounds } from './useGameSounds.js';
