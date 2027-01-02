@@ -25,6 +25,17 @@ type Entry = {
 const columns =
   'id, game, game_name AS gameName, source_id AS sourceId, topic, text, author, path, preview_path AS previewPath, posted_at AS postedAt, removed';
 
+// Canvas Club used to send the name from an artist's sign-in. Posts from that
+// time keep their stored name, but it is never given out.
+const SIGN_IN_NAMES_BEFORE: Partial<Record<string, string>> = {
+  'canvas-club': '2027-01-02T12:00:00.000Z',
+};
+
+function publicAuthor({ game, author, postedAt }: Entry) {
+  const before = SIGN_IN_NAMES_BEFORE[game];
+  return author === null || (before && postedAt < before) ? undefined : author;
+}
+
 function publicPost(entry: Entry): CommunityPost {
   const origin = `https://${entry.game}.progamestore.online`;
   return {
@@ -35,7 +46,7 @@ function publicPost(entry: Entry): CommunityPost {
     sourceId: entry.sourceId,
     topic: entry.topic,
     text: entry.text,
-    author: entry.author ?? undefined,
+    author: publicAuthor(entry),
     url: publicCommunityUrl(entry.game, entry.sourceId, entry.path),
     previewUrl: entry.previewPath ? origin + entry.previewPath : undefined,
     postedAt: entry.postedAt,
