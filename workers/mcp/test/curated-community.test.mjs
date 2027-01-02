@@ -194,3 +194,17 @@ test('curated listing skips more than 100 newer unapproved records', async () =>
   );
   assert.equal(approved.listPage().next, null);
 });
+
+test('universal timestamp is fixed at creation and historical entries are withheld', async () => {
+  const { store, db, advance } = fixture();
+  const id = await store.put(input, capability, intent);
+  assert.equal(store.universalDetail(id).publicationTimestamp, '1970-01-01T00:00:01.000Z');
+  advance(2000);
+  assert.equal(await store.put(input, capability, intent), id);
+  assert.equal(store.universalDetail(id).publicationTimestamp, '1970-01-01T00:00:01.000Z');
+  db.prepare('DELETE FROM curated_publication_v1 WHERE source_id = ?').run(id);
+  assert.equal(store.universalDetail(id), null);
+  assert.equal(store.detail(id).id, id);
+  assert.equal(await store.put(input, capability, intent), id);
+  assert.equal(store.universalDetail(id), null);
+});

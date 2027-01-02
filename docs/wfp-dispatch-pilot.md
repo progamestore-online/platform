@@ -51,3 +51,42 @@ real complete provider inventory is still required for any route setup.
 References: [dynamic dispatch](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/dynamic-dispatch/),
 [custom limits](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/custom-limits/),
 [namespace isolation](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/reference/worker-isolation/).
+
+## First-publication integration remaining
+
+The registered pilot slugs are `venue-studio` and `car-studio`; their creation,
+repository and selected publication identities must come from the private
+registry, not from Git revision prefixes or request parameters. The existing
+`prepareWfpFirst` and `uploadWfpNamespaceFirst` are explicitly synthetic-only.
+Their fenced upload result confirms module and binding readback but deliberately
+ends at `BLOCKED_ASSET_BYTES_AND_PUBLICATION_UNVERIFIED`. It is not a route
+receipt. `FirstReceiptLedger` handles a different, ordinary Worker deployment,
+and its provider-effects checkpoint has no production writer. The static-R2
+artifact and receipt contracts likewise do not establish a WfP publication.
+
+Before installing this dispatcher, the trusted implementation must:
+
+1. Bind the exact registered creation and selected signed build, artifact,
+   proof and full asset inventory to a durable first-publication fence. Resolve
+   how the static artifact admission contract supplies the exact WfP script and
+   assets without weakening either proof or accepting caller assertions.
+2. Use independently authenticated, scoped provider readback to verify the
+   approved account and untrusted namespace, exact script identity and module
+   bytes, bindings, full asset bytes, and complete route and custom-domain
+   collision inventory. Verify the actual dispatcher route and preservation of
+   existing hosts. Recheck identity and inventory for drift before committing.
+3. Atomically commit a durable verified receipt against the unchanged intent,
+   selected publication and registry state. The private lookup must return only
+   that receipt for its exact hostname and return null for absent or retired
+   mappings. Uncertain writes remain fenced; they cannot be retried or promoted
+   merely because an upload returned successfully.
+4. Establish exclusive namespace publisher authority and an immutable-after-
+   proof script for the lifetime of the mapping, since dispatch selects a mutable
+   script name. Install the lookup as an authenticated separate service binding
+   only after its implementation and authority are reviewed.
+
+Actual scoped provider access and an independently authenticated way to read
+the installed asset bytes and prove the route are still required. No provider
+resources, bindings, routes or credentials are created by this plan. Activation
+also requires independently checking the exact published build markers at both
+allocated domains and the corresponding PGS release status.

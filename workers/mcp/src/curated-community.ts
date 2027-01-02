@@ -65,6 +65,8 @@ export class CuratedCommunityStore {
       source_id TEXT PRIMARY KEY, intent_hash TEXT NOT NULL UNIQUE, payload_hash TEXT NOT NULL,
       capability_hash TEXT NOT NULL, payload TEXT NOT NULL, expires_at INTEGER NOT NULL,
       removed INTEGER NOT NULL DEFAULT 0, retries INTEGER NOT NULL DEFAULT 0)`);
+    storage.sql.exec(`CREATE TABLE IF NOT EXISTS curated_publication_v1 (
+      source_id TEXT PRIMARY KEY, publication_timestamp TEXT NOT NULL)`);
   }
   async put(input: unknown, capability: unknown, intent: unknown) {
     const parsed = inputSchema.parse(input);
@@ -115,6 +117,11 @@ export class CuratedCommunityStore {
         payload,
         parsed.expiresAt,
       );
+      this.storage.sql.exec(
+        'INSERT INTO curated_publication_v1 (source_id, publication_timestamp) VALUES (?, ?)',
+        id,
+        new Date(now).toISOString(),
+      );
       return id;
     });
   }
@@ -146,6 +153,21 @@ export class CuratedCommunityStore {
       .exec<Row>('SELECT * FROM curated_entries_v1 WHERE source_id = ?', parsed.data)
       .toArray()[0];
     return row ? this.resolveRow(row) : null;
+  }
+  /** Chronological readers must not invent timestamps for historical entries. */
+  universalDetail(id: unknown) {
+    const post = this.detail(id);
+    if (!post) return null;
+    const timestamp = this.storage.sql
+      .exec<{ publication_timestamp: string }>(
+        'SELECT publication_timestamp FROM curated_publication_v1 WHERE source_id = ?',
+        post.id,
+      )
+      .toArray()[0]?.publication_timestamp;
+    if (!timestamp || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(timestamp)) return null;
+    const date = new Date(timestamp);
+    if (!Number.isFinite(date.getTime()) || date.toISOString() !== timestamp) return null;
+    return { ...post, publicationTimestamp: timestamp };
   }
   private resolveRow(row: Row) {
     if (row.removed || row.expires_at <= this.clock()) return null;

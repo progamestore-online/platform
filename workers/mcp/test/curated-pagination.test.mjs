@@ -1,7 +1,41 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { pageCuratedRows } from '../src/curated-pagination.ts';
+import {
+  buildCompositeCursor,
+  pageCuratedRows,
+  parseCompositeCursor,
+} from '../src/curated-pagination.ts';
+
+test('composite cursor encoding validates version, shape, and bounds', () => {
+  const cursor = buildCompositeCursor(1, 10, 20, 30);
+  assert.deepEqual(parseCompositeCursor(cursor), {
+    v: 1,
+    gen: 10,
+    curatedOffset: 20,
+    generalOffset: 30,
+  });
+  assert.equal(parseCompositeCursor('invalid'), null);
+  assert.equal(
+    parseCompositeCursor(
+      btoa(JSON.stringify({ v: 2, gen: 1, curatedOffset: 0, generalOffset: 0 })),
+    ),
+    null,
+  );
+  assert.equal(
+    parseCompositeCursor(
+      btoa(JSON.stringify({ v: 1, gen: -1, curatedOffset: 0, generalOffset: 0 })),
+    ),
+    null,
+  );
+  assert.equal(
+    parseCompositeCursor(
+      btoa(JSON.stringify({ v: 1, gen: 1, curatedOffset: 0, generalOffset: 0, extra: true })),
+    ),
+    null,
+  );
+  assert.throws(() => buildCompositeCursor(2, 1, 0, 0));
+});
 
 function fixture(count, eligible) {
   const db = new DatabaseSync(':memory:');

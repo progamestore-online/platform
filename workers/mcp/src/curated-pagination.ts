@@ -2,6 +2,44 @@
 const batchSize = 100;
 const scanBudget = 500;
 
+type CompositeCursor = { v: number; gen: number; curatedOffset: number; generalOffset: number };
+
+/** Encoding alone does not make offsets stable across mutations. */
+export function buildCompositeCursor(
+  v: number,
+  gen: number,
+  curatedOffset: number,
+  generalOffset: number,
+): string {
+  const value = { v, gen, curatedOffset, generalOffset };
+  if (!validCompositeCursor(value)) throw new Error('Invalid community cursor');
+  return btoa(JSON.stringify(value));
+}
+
+function validCompositeCursor(value: unknown): value is CompositeCursor {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const cursor = value as Record<string, unknown>;
+  return (
+    Object.keys(cursor).sort().join(',') === 'curatedOffset,gen,generalOffset,v' &&
+    cursor.v === 1 &&
+    [cursor.gen, cursor.curatedOffset, cursor.generalOffset].every(
+      (n) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0,
+    )
+  );
+}
+
+export function parseCompositeCursor(cursor: string | null | undefined): CompositeCursor | null {
+  if (!cursor || cursor.length > 512) return null;
+  try {
+    const decoded = atob(cursor);
+    if (btoa(decoded) !== cursor) return null;
+    const value: unknown = JSON.parse(decoded);
+    return validCompositeCursor(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 export function pageCuratedRows<Row extends { scan_id: number }, Post>(
   before: number | undefined,
   readBatch: (before: number | undefined, limit: number) => Row[],
