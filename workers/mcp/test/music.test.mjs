@@ -96,11 +96,26 @@ test('list route returns catalogue and filters by mood', async () => {
     ['kpop-festival-skyline'],
   );
   assert.equal(listMusicClips('lofi').length, 2);
-  assert.deepEqual(listMusicClips('trot').map((clip) => clip.id), ['kpop-trot-pop-parade']);
-  assert.deepEqual(listMusicClips('cheer').map((clip) => clip.id), ['kpop-cheer-squad']);
-  assert.deepEqual(listMusicClips('waltz').map((clip) => clip.id), ['kpop-moon-waltz']);
-  assert.deepEqual(listMusicClips('phonk').map((clip) => clip.id), ['kpop-phonk-pop-drift']);
-  assert.deepEqual(listMusicClips('afrobeat').map((clip) => clip.id), ['kpop-afrobeat-sunshine']);
+  assert.deepEqual(
+    listMusicClips('trot').map((clip) => clip.id),
+    ['kpop-trot-pop-parade'],
+  );
+  assert.deepEqual(
+    listMusicClips('cheer').map((clip) => clip.id),
+    ['kpop-cheer-squad'],
+  );
+  assert.deepEqual(
+    listMusicClips('waltz').map((clip) => clip.id),
+    ['kpop-moon-waltz'],
+  );
+  assert.deepEqual(
+    listMusicClips('phonk').map((clip) => clip.id),
+    ['kpop-phonk-pop-drift'],
+  );
+  assert.deepEqual(
+    listMusicClips('afrobeat').map((clip) => clip.id),
+    ['kpop-afrobeat-sunshine'],
+  );
   assert.equal(listMusicClips('night').length, 3);
   assert.equal(handleMusic(new Request(`${base}/v1/music/clips?mood=Bad_Mood`)).status, 400);
   assert.equal(handleMusic(new Request(`${base}/v1/music/clips?x=1`)).status, 400);
