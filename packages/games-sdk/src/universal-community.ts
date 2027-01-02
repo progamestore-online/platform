@@ -138,11 +138,30 @@ export function listUniversalCommunity(
           : a[2]! < b[2]!
             ? -1
             : 1;
+  // A canonical ID must identify one immutable snapshot. Do not select a
+  // winner based on input order when sources supply conflicting snapshots.
+  const snapshots = new Map<string, string>();
+  const conflicts = new Set<string>();
+  for (const post of posts) {
+    const id = JSON.stringify([post.game, post.sourceId]);
+    const snapshot = JSON.stringify([
+      post.kind,
+      post.topic,
+      post.publishedAt,
+      post.route,
+      post.character?.id ?? null,
+      post.character?.label ?? null,
+      post.character?.route ?? null,
+    ]);
+    if (snapshots.has(id) && snapshots.get(id) !== snapshot) conflicts.add(id);
+    else snapshots.set(id, snapshot);
+  }
   const seen = new Set<string>();
   const eligible = posts
     .filter((post) => {
       const adapter = registry.get(post.game);
       if (
+        conflicts.has(JSON.stringify([post.game, post.sourceId])) ||
         !adapter ||
         !adapter.audiences.includes(filter.audience) ||
         !adapter.kinds.includes(post.kind) ||
@@ -183,7 +202,21 @@ export function listUniversalCommunity(
   const page = unique.slice(0, limit);
   const last = page.at(-1);
   return {
-    posts: page,
+    posts: page.map((post): UniversalCommunityPost => {
+      const links = communityCardLinks(post, registry.get(post.game)!);
+      const character = post.character;
+      return {
+        game: post.game,
+        sourceId: post.sourceId,
+        kind: post.kind,
+        topic: post.topic,
+        publishedAt: post.publishedAt,
+        route: post.route,
+        ...(character && links?.character
+          ? { character: { id: character.id, label: character.label, route: character.route } }
+          : {}),
+      };
+    }),
     next:
       unique.length > limit && last
         ? encodeURIComponent(JSON.stringify(['1', binding, ...key(last)]))

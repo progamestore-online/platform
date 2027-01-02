@@ -26,6 +26,34 @@ const post = (game: string, sourceId: string, second: number): UniversalCommunit
 const yes = () => true;
 
 describe('universal Community contract', () => {
+  it('returns only approved public fields and omits an invalid character', () => {
+    const input = {
+      ...post('one', 'a', 3),
+      privateId: 'private',
+      character: { id: 'c1', label: 'Label', route: 'https://evil.example/c1', owner: 'private' },
+    };
+    expect(listUniversalCommunity([input], registry, yes, { audience: 'general' }).posts).toEqual([
+      post('one', 'a', 3),
+    ]);
+    const valid = {
+      ...input,
+      character: { ...input.character, route: 'https://one.example/character/c1' },
+    };
+    expect(
+      listUniversalCommunity([valid], registry, yes, { audience: 'general' }).posts[0]?.character,
+    ).toEqual({ id: 'c1', label: 'Label', route: 'https://one.example/character/c1' });
+    expect(
+      listUniversalCommunity([valid], registry, () => false, { audience: 'general' }).posts,
+    ).toEqual([]);
+  });
+  it('deduplicates exact snapshots and rejects conflicting snapshots independent of order', () => {
+    const a = post('one', 'a', 3);
+    const conflict = { ...a, topic: 'other' };
+    const filter = { audience: 'general' as const };
+    expect(listUniversalCommunity([a, { ...a }], registry, yes, filter).posts).toEqual([a]);
+    expect(listUniversalCommunity([a, conflict], registry, yes, filter).posts).toEqual([]);
+    expect(listUniversalCommunity([conflict, a], registry, yes, filter).posts).toEqual([]);
+  });
   it('uses exact registered post and character routes and source-owned actions', () => {
     const p = {
       ...post('one', 'p', 1),
