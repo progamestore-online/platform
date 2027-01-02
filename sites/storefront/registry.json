@@ -138,6 +138,38 @@
           "notes": "First release."
         }
       ]
+    },
+    {
+      "id": "pop-world",
+      "name": "Pop World",
+      "category": "simulation",
+      "icon": "&#127911;",
+      "iconBg": "#e0f2fe",
+      "description": "Be a pop singer or a band, mix your own songs and win fans around the world.",
+      "appUrl": "https://pop-world.progamestore.online",
+      "repo": "progamestore-online/pop-world",
+      "cfProject": "propop-world",
+      "type": "multiplayer",
+      "developer": "ProGameStore",
+      "author": "ProGameStore Team",
+      "features": [
+        "Play as one singer or one band",
+        "Mix verses, choruses, music and lyrics into your own pop songs",
+        "Guide the moves and the voice with your finger when you record",
+        "Follow other players' artists, and like their songs and clips",
+        "Go on world tours and race up the weekly chart",
+        "No typing and no chat between players"
+      ],
+      "version": "0.1.0",
+      "firstPublished": "2026-12-30",
+      "lastUpdated": "2027-01-02",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "date": "2026-12-30",
+          "notes": "First release."
+        }
+      ]
     }
   ]
 }
