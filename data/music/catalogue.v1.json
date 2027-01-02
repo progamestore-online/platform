@@ -217,6 +217,143 @@
         "bass": [45, 45, 0, 45, 41, 41, 0, 41, 43, 43, 0, 43, 40, 40, 0, 40],
         "drums": "khskhskhskhskhsk"
       }
+    },
+    {
+      "id": "kpop-soda-pop-heart",
+      "title": "Soda Pop Heart",
+      "moods": [
+        "k-pop",
+        "bubblegum",
+        "cute",
+        "upbeat"
+      ],
+      "bpm": 124,
+      "bars": 8,
+      "durationSeconds": 15.48,
+      "loopStartSeconds": 0,
+      "loopEndSeconds": 15.48,
+      "format": "opus",
+      "bytes": 206410,
+      "url": "https://mcp.progamestore.online/v1/music/clips/kpop-soda-pop-heart.opus",
+      "licence": "Original work for ProGameStore \u2014 free for all PGS games",
+      "credit": "Original track composed for the PGS Music Library",
+      "source": "pgs-music-library-kpop-v2",
+      "sha256": "1cf2456b341adda312144e88029ff66fbdfdeb6da240ab9ab4c879b059fed448"
+    },
+    {
+      "id": "kpop-neon-crown",
+      "title": "Neon Crown",
+      "moods": [
+        "k-pop",
+        "girl-crush",
+        "edm",
+        "comeback",
+        "dance"
+      ],
+      "bpm": 128,
+      "bars": 8,
+      "durationSeconds": 15.0,
+      "loopStartSeconds": 0,
+      "loopEndSeconds": 15.0,
+      "format": "opus",
+      "bytes": 179570,
+      "url": "https://mcp.progamestore.online/v1/music/clips/kpop-neon-crown.opus",
+      "licence": "Original work for ProGameStore \u2014 free for all PGS games",
+      "credit": "Original track composed for the PGS Music Library",
+      "source": "pgs-music-library-kpop-v2",
+      "sha256": "1745fbddd62ff11377b71ef03c543bbdc0f1d0e84f0ebdebe4a5b0b755edf304"
+    },
+    {
+      "id": "kpop-moonlight-drive",
+      "title": "Moonlight Drive",
+      "moods": [
+        "k-pop",
+        "dreamy",
+        "synth-pop",
+        "chill",
+        "romantic"
+      ],
+      "bpm": 104,
+      "bars": 8,
+      "durationSeconds": 18.46,
+      "loopStartSeconds": 0,
+      "loopEndSeconds": 18.46,
+      "format": "opus",
+      "bytes": 237029,
+      "url": "https://mcp.progamestore.online/v1/music/clips/kpop-moonlight-drive.opus",
+      "licence": "Original work for ProGameStore \u2014 free for all PGS games",
+      "credit": "Original track composed for the PGS Music Library",
+      "source": "pgs-music-library-kpop-v2",
+      "sha256": "147c24acd2f6adff8fee0bc2f09fc46acd714a4c5b40a54199f455e4855c8e04"
+    },
+    {
+      "id": "kpop-mirrorball-funk",
+      "title": "Mirrorball Funk",
+      "moods": [
+        "k-pop",
+        "disco",
+        "funky",
+        "dance",
+        "upbeat"
+      ],
+      "bpm": 116,
+      "bars": 8,
+      "durationSeconds": 16.55,
+      "loopStartSeconds": 0,
+      "loopEndSeconds": 16.55,
+      "format": "opus",
+      "bytes": 211869,
+      "url": "https://mcp.progamestore.online/v1/music/clips/kpop-mirrorball-funk.opus",
+      "licence": "Original work for ProGameStore \u2014 free for all PGS games",
+      "credit": "Original track composed for the PGS Music Library",
+      "source": "pgs-music-library-kpop-v2",
+      "sha256": "0d46d0fef6583d2007b42bcd92e073512ee99837d90c2d675399a4566c626359"
+    },
+    {
+      "id": "kpop-paper-stars",
+      "title": "Paper Stars",
+      "moods": [
+        "k-pop",
+        "ballad",
+        "emotional",
+        "piano",
+        "romantic"
+      ],
+      "bpm": 72,
+      "bars": 8,
+      "durationSeconds": 26.67,
+      "loopStartSeconds": 0,
+      "loopEndSeconds": 26.67,
+      "format": "opus",
+      "bytes": 389381,
+      "url": "https://mcp.progamestore.online/v1/music/clips/kpop-paper-stars.opus",
+      "licence": "Original work for ProGameStore \u2014 free for all PGS games",
+      "credit": "Original track composed for the PGS Music Library",
+      "source": "pgs-music-library-kpop-v2",
+      "sha256": "3251d4f691e3dcdcee1de1e573faf0c8712fd330cdf7196ff5efbfe6e328e21c"
+    },
+    {
+      "id": "kpop-diamond-mode",
+      "title": "Diamond Mode",
+      "moods": [
+        "k-pop",
+        "trap",
+        "hip-hop",
+        "girl-crush",
+        "dance"
+      ],
+      "bpm": 140,
+      "bars": 12,
+      "durationSeconds": 20.57,
+      "loopStartSeconds": 0,
+      "loopEndSeconds": 20.57,
+      "format": "opus",
+      "bytes": 279882,
+      "url": "https://mcp.progamestore.online/v1/music/clips/kpop-diamond-mode.opus",
+      "licence": "Original work for ProGameStore \u2014 free for all PGS games",
+      "credit": "Original track composed for the PGS Music Library",
+      "source": "pgs-music-library-kpop-v2",
+      "sha256": "9591417fd36562d01a34cd98fbb273f745a3a6a0e38b488507f852f593c15e5c"
     }
   ]
 }

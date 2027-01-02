@@ -57,7 +57,15 @@ test('list route returns catalogue and filters by mood', async () => {
   const kpop = await handleMusic(new Request(`${base}/v1/music/clips?mood=k-pop`)).json();
   assert.deepEqual(
     kpop.clips.map((clip) => clip.id),
-    ['kpop-sparkle-beat'],
+    [
+      'kpop-sparkle-beat',
+      'kpop-soda-pop-heart',
+      'kpop-neon-crown',
+      'kpop-moonlight-drive',
+      'kpop-mirrorball-funk',
+      'kpop-paper-stars',
+      'kpop-diamond-mode',
+    ],
   );
   assert.equal(listMusicClips('CHILL')[0].id, 'chill-garden-rain');
   assert.equal(handleMusic(new Request(`${base}/v1/music/clips?mood=Bad_Mood`)).status, 400);
