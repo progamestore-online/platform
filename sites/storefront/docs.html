@@ -90,8 +90,10 @@ export default function App() {
       <p><code>communityPostUrl(post)</code> validates known exact source route shapes for ordinary links and returns null for unsupported routes. It does not verify a post's eligibility or removal status.</p>
       <h2>Full Exports</h2>
       <pre><code>export { communityPostUrl, getCommunityPost, getCreatorPosts, getRelatedCommunityPosts, listCommunityPosts, SUPPORTED_COMMUNITY_SOURCES, subscribeToCommunity, resolveMemeRecipe, GameShell, GameTopbar, GameAuth, GameButton, Leaderboard,
+  communityCardLinks, createCommunityRegistry, listUniversalCommunity,
   useAuth, useRooms, useLeaderboard, useGameSounds, useSound } from '@progamestore/games'
 export type { CommunityFilter, CommunityPage, CommunityPost, CommunitySource, MemeManifest, MemeRecipe, ResolvedMemeRecipe, GameShellProps, GameTopbarProps, GameTopbarStat,
+  CommunityAudience, CommunityCharacter, CommunitySourceAdapter, SourceAction, UniversalCommunityPost, UniversalFilter,
   GameButtonProps, GameButtonVariant, GameButtonSize, LeaderboardProps,
   LeaderboardEntry, User, RoomMessage, RoomStatus, UseRoomsOptions,
   UseRoomsResult } from '@progamestore/games'</code></pre>

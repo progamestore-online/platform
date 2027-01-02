@@ -72,6 +72,17 @@ export {
   useMusic,
 } from './music.js';
 export { useSound } from './SoundContext.js';
+export {
+  type CommunityAudience,
+  type CommunityCharacter,
+  type CommunitySourceAdapter,
+  communityCardLinks,
+  createCommunityRegistry,
+  listUniversalCommunity,
+  type SourceAction,
+  type UniversalCommunityPost,
+  type UniversalFilter,
+} from './universal-community.js';
 export { type User, useAuth } from './useAuth.js';
 export { useGameSounds } from './useGameSounds.js';
 export {

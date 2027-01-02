@@ -95,3 +95,19 @@ function Player() {
 `useMusic()` is built on `useSound()`, so the platform mute toggle stops playback
 (AUDIO_MUTE_POLICY). Start playback from a user gesture; one clip loops at a time.
 Surface each clip's `credit` in your credits view.
+
+### Universal Community contract (experimental, not live)
+
+The SDK exports an opt-in source registry, navigation helper and bounded snapshot reader.
+A trusted integrator must provide exact source route validators, audience and kind
+capabilities, immutable snapshots and a current per-record approval callback. The
+callback must check source registration, explicit audience approval, withdrawal and
+expiry on every read. Character references are public source-owned content objects,
+not people or account identities. Unsupported or unapproved entries are excluded;
+actions only link back to the source. Registry entries and approvals must never come
+from untrusted posts. Cursor ordering assumes immutable timestamps and IDs; use the
+same authoritative snapshot when paging. This helper does not merge server databases,
+fetch records, publish content, or establish approval. The curated production manifest
+is empty, its authority denies all records, and its write ingress is unavailable.
+No universal endpoint, approved character adapters, or cross-app integration is live.
+Legacy Community APIs remain separate and do not imply curated eligibility.
